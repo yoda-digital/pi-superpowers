@@ -274,6 +274,8 @@ The tests import the real modules in `extensions/lib/` through Node's built-in T
 
 `npm run typecheck` copies `extensions/` to a temporary directory and checks it against the Pi you have installed. It works on a copy because a `node_modules` inside this package would get in the way of how Pi loads it.
 
+CI (`.github/workflows/ci.yml`) runs both on every pull request and every push to `main`. The type check runs against the latest Pi from npm, so a breaking change in Pi's API turns it red even when nothing here changed.
+
 ## Troubleshooting
 
 **Skills don't trigger.** Run `/superpowers` first. Then check that the package is listed under `packages` in `~/.pi/agent/settings.json` (or the project's `.pi/settings.json`). Symlinked extension files don't work, because Pi resolves their imports from the symlink's location. A session file shows whether the bootstrap was there: its first `system` message has a `superpowers` key in `sections`. `/skill:` lists the skills Pi found.
