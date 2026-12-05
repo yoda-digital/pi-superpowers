@@ -8,11 +8,11 @@
 - Subagent prompt mode can be set per model in `~/.pi/agent/superpowers/subagents.json` (`promptMode.default`, `promptMode.byModel`) and is kept on resume. `PI_SUBAGENT_PROMPT_MODE=lean` still overrides it globally.
 - `/superpowers` checks the Pi version and reports when it is below 1.8.0.
 - Enum tool parameters are typed for Pi 1.8.
+- CI runs the tests and the type check on pull requests and on `main`.
 
-## [2.3.0] - 2026-10-23
+## [2.3.0] - 2026-10-10
 
 - Multi-line paste in `ask_user` text fields.
-- CI runs the tests and the type check on pull requests and on `main`.
 
 ## [2.2.0] - 2026-10-10
 
