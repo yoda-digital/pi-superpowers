@@ -311,3 +311,15 @@ describe("web tools", () => {
     assert.match(readme, /TAVILY_API_KEY/);
   });
 });
+
+describe("CI", () => {
+  const ci = read(".github/workflows/ci.yml");
+
+  it("runs weekly, tests Pi 1.8.0 and latest, and checks upstream drift", () => {
+    assert.match(ci, /schedule:/);
+    assert.match(ci, /pi: \[\s*["']?1\.8\.0["']?,\s*["']?latest["']?\s*\]/);
+    assert.match(ci, /pi-coding-agent@\$\{\{ matrix\.pi \}\}/);
+    assert.match(ci, /sync-upstream\.sh --check/);
+    assert.equal(pkg.scripts["check-upstream"], "bash scripts/sync-upstream.sh --check");
+  });
+});

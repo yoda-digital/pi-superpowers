@@ -5,6 +5,8 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 1"
 
 permissions:
   contents: read
@@ -27,11 +29,22 @@ jobs:
   typecheck:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        pi: ["1.8.0", latest]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-      # The latest Pi on purpose: the peer dependencies are "*", so this is what users install.
-      - run: npm install -g @earendil-works/pi-coding-agent typescript
+      # 1.8.0 is the supported floor; latest on purpose: the peer dependencies are "*", so this is what users install.
+      - run: npm install -g @earendil-works/pi-coding-agent@${{ matrix.pi }} typescript
       - run: npm run typecheck
+
+  upstream:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - run: bash scripts/sync-upstream.sh --check
