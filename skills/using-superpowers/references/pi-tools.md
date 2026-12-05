@@ -19,7 +19,7 @@ The `subagent` tool runs each dispatch as a separate `pi` process with a fresh c
 | Action skills request | Pi tool |
 |---|---|
 | `Subagent (general-purpose):` template | `subagent` with `agent: "general-purpose"`, the template's prompt as `task`, its model as `model` |
-| Model by capability: cheap(est)/fast, standard/mid-tier, most capable | `model: "cheap"`, `"mid"` or `"top"` (tiers the user maps with `/subagent-models`; an unmapped tier uses the session's model and the result says so). Always pass `model` on a dispatch; an omitted one inherits the session's model |
+| Model by capability: cheap(est)/fast, standard/mid-tier, most capable | `model: "cheap"`, `"mid"` or `"top"` (tiers the user maps with `/subagent-models`; an unmapped tier uses the session's model and the result says so). Always pass `model` on a dispatch; an omitted one falls back to the agent's frontmatter `model`, then to the session's model |
 | A specific model or reasoning effort | `model: "provider/id"`, `thinking: "low"`…`"max"` |
 | Send a live subagent more work (fix-loop rounds, answers to its questions) | `subagent` with `resume: "<id>"` and the message as `task`. Every result ends with the subagent's id; record it |
 | Several independent dispatches | `subagent` with `tasks: [...]`; never parallel implementers on one tree |
