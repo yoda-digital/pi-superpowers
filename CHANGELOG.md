@@ -9,6 +9,7 @@
 - `/superpowers` checks the Pi version and reports when it is below 1.8.0.
 - Enum tool parameters are typed for Pi 1.8.
 - CI runs the tests and the type check on pull requests and on `main`.
+- CI type-checks against a Pi version matrix (1.8.0 and latest), runs weekly on a schedule, and checks for upstream drift (`npm run check-upstream`).
 
 ## [2.3.0] - 2026-10-10
 

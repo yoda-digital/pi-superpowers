@@ -289,7 +289,7 @@ The tests import the real modules in `extensions/lib/` through Node's built-in T
 
 `npm run typecheck` copies `extensions/` to a temporary directory and checks it against the Pi you have installed. It works on a copy because a `node_modules` inside this package would get in the way of how Pi loads it.
 
-CI (`.github/workflows/ci.yml`) runs both on every pull request and every push to `main`. The type check runs against the latest Pi from npm, so a breaking change in Pi's API turns it red even when nothing here changed.
+CI (`.github/workflows/ci.yml`) runs both on every pull request, every push to `main` and once a week on a schedule. The type check runs against a Pi version matrix: 1.8.0, the supported floor, and the latest Pi from npm, so a breaking change in Pi's API turns it red even when nothing here changed. A separate upstream drift job (`npm run check-upstream`) fails when `skills/` no longer matches what a fresh sync of the pinned Superpowers ref would produce.
 
 ## Troubleshooting
 
