@@ -63,6 +63,10 @@ process.stdin.on("end", () => {
     case "hang":
       setInterval(() => {}, 1000);
       return;
+    case "turn-then-hang":
+      emit(assistant([{ type: "text", text: "partial" }]));
+      setInterval(() => {}, 1000);
+      return;
     case "ignore-term":
       process.on("SIGTERM", () => {});
       setInterval(() => {}, 1000);

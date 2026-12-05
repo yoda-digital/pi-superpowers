@@ -4,7 +4,7 @@
 
 Superpowers is a set of skills that makes a coding agent work like a careful engineer: brainstorm before building, write a plan, test first, debug from the root cause, get reviewed, verify before claiming it's done. Upstream ships a small Pi extension that loads the skills. That's enough to read them, but not enough to run the workflows at full strength. The skills expect subagents they can resume, a model choice per dispatch, a todo list, and a bootstrap that stays put for the whole session. This package provides all of that natively in Pi, and it's tuned to work on local models as well as hosted ones.
 
-Version 2.3.0 vendors Superpowers v7.0.0 (pinned in `UPSTREAM.json`).
+Version 2.4.0 vendors Superpowers v7.0.2 (pinned in `UPSTREAM.json`). It requires Pi >= 1.8.0 and Node.js 22.19 or newer. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Quick start
 
@@ -49,7 +49,7 @@ Agent definitions live in `agents/` and update with the package. None of them pi
 
 ### Skills
 
-All 15 Superpowers v7.0.0 skills, unmodified: using-superpowers (always loaded through the bootstrap), brainstorming, writing-plans, executing-plans, subagent-driven-development, dispatching-parallel-agents, test-driven-development, systematic-debugging, requesting-code-review, receiving-code-review, finishing-a-development-branch, using-git-worktrees, verification-before-completion, diagnosing-superpowers and writing-skills.
+All 15 Superpowers v7.0.2 skills, unmodified: using-superpowers (always loaded through the bootstrap), brainstorming, writing-plans, executing-plans, subagent-driven-development, dispatching-parallel-agents, test-driven-development, systematic-debugging, requesting-code-review, receiving-code-review, finishing-a-development-branch, using-git-worktrees, verification-before-completion, diagnosing-superpowers and writing-skills.
 
 ### References
 
@@ -166,11 +166,12 @@ A child that runs longer than `timeoutMinutes` gets SIGTERM, then SIGKILL, and i
   "concurrency": 2,
   "maxParallelTasks": 8,
   "timeoutMinutes": 60,
-  "sessionRetentionDays": 14
+  "sessionRetentionDays": 14,
+  "promptMode": { "default": "full", "byModel": { "ollama/qwen3:8b": "lean" } }
 }
 ```
 
-Without the file you get no tiers (everything runs on the session model), 4 children at once, at most 8 tasks per parallel call, a 60-minute timeout and 14 days of retention. A timeout of 0 turns it off, and 0 days keeps child sessions forever. `/subagent-models` writes the tiers for you from the models Pi knows about. If you run one local model server, set `concurrency` to the number of requests it really serves in parallel. Extra children just wait in its queue.
+Without the file you get no tiers (everything runs on the session model), 4 children at once, at most 8 tasks per parallel call, a 60-minute timeout, 14 days of retention and the `full` prompt mode for every model (see [Lean prompts for local models](#lean-prompts-for-local-models)). A timeout of 0 turns it off, and 0 days keeps child sessions forever. `/subagent-models` writes the tiers for you from the models Pi knows about. If you run one local model server, set `concurrency` to the number of requests it really serves in parallel. Extra children just wait in its queue.
 
 ### Agent definitions
 
@@ -201,13 +202,27 @@ By default (`agentScope: "both"`) the tool searches all three places. `"user"` l
 
 ### Lean prompts for local models
 
-Some local models (we've seen it with Qwen on Ollama) start writing tool calls as plain text once the system prompt gets long. If yours does, set this before starting Pi:
+Some local models (we've seen it with Qwen on Ollama) start writing tool calls as plain text once the system prompt gets long. Before you trade away the agent's instructions, check these:
+
+1. **Context size on the server.** Pi doesn't send a context size to Ollama's `/v1` endpoint, so the server's own default applies and a long prompt can be cut off. Raise it on the server (for Ollama, `OLLAMA_CONTEXT_LENGTH` or `num_ctx` in a Modelfile).
+2. **Chat template and tool-call parser.** The model's template, or the server's tool-call parser, has to match the model. A mismatch turns tool calls into plain text whatever the prompt length.
+3. **`compat` flags in `models.json`.** Pi's per-model `compat` settings adjust the OpenAI-compatible request for servers that differ from OpenAI.
+
+If the model still struggles, give it the `lean` prompt mode in `subagents.json`:
+
+```json
+{ "promptMode": { "default": "full", "byModel": { "provider/model-id": "lean" } } }
+```
+
+A child running a model listed in `byModel` uses that mode; every other child uses `default`. Keys must match the child's model exactly as `provider/id`, the same string the result footer shows. `/superpowers` lists the entries, so a misspelt key is easy to spot. In lean mode a child gets a one-line `[Role: name — description]` prefix instead of the agent's instructions. Its model and thinking level are chosen exactly as in full mode, and tool restrictions still apply. A resumed child keeps the mode it was first dispatched with.
+
+To make every child lean, set the environment variable before starting Pi:
 
 ```bash
 export PI_SUBAGENT_PROMPT_MODE=lean
 ```
 
-In lean mode a child gets a one-line `[Role: name — description]` prefix instead of the agent's instructions. Unless the dispatch or agent names a model, it uses the defaults from `settings.json`. Tool restrictions still apply.
+It overrides `promptMode` for every model and does one more thing: unless the dispatch or agent names a model, the child uses the defaults from its own `settings.json` instead of the session's model.
 
 ## Web tools (Tavily)
 
@@ -259,7 +274,7 @@ The probe matters more than it looks. Pi's skill list carries upstream's descrip
 ## Tests and type checks
 
 ```bash
-npm test             # node --test, no Pi needed (Node.js 22.18+)
+npm test             # node --test, no Pi needed (Node.js 22.19+)
 npm run typecheck    # tsc against the installed Pi's declarations
 ```
 
@@ -274,7 +289,7 @@ The tests import the real modules in `extensions/lib/` through Node's built-in T
 
 `npm run typecheck` copies `extensions/` to a temporary directory and checks it against the Pi you have installed. It works on a copy because a `node_modules` inside this package would get in the way of how Pi loads it.
 
-CI (`.github/workflows/ci.yml`) runs both on every pull request and every push to `main`. The type check runs against the latest Pi from npm, so a breaking change in Pi's API turns it red even when nothing here changed.
+CI (`.github/workflows/ci.yml`) runs both on every pull request, every push to `main` and once a week on a schedule. The type check runs against a Pi version matrix: 1.8.0, the supported floor, and the latest Pi from npm, so a breaking change in Pi's API turns it red even when nothing here changed. A separate upstream drift job (`npm run check-upstream`) fails when `skills/` no longer matches what a fresh sync of the pinned Superpowers ref would produce.
 
 ## Troubleshooting
 
@@ -287,8 +302,8 @@ CI (`.github/workflows/ci.yml`) runs both on every pull request and every push t
 - "could not start the child process": the tool runs Pi's own executable (Node plus Pi's script), and only falls back to `pi` on `PATH` as a last resort. The message gives the cause.
 - A tier is "not configured": map it with `/subagent-models` or in `subagents.json`.
 - "No subagent with id … to resume": the session was pruned or the id is wrong, so dispatch a fresh one. Resume also refuses when the child's agent no longer exists or its working directory is gone.
-- The child ignores its instructions: check whether `PI_SUBAGENT_PROMPT_MODE=lean` is set, because in lean mode agents get only a role line.
-- The child prints raw `<tool_call>` text: that's a local model struggling with a long prompt. Try lean mode.
+- The child ignores its instructions: run `/superpowers` and check the subagent prompt mode line. Lean mode, from `promptMode` in `subagents.json` or from `PI_SUBAGENT_PROMPT_MODE=lean`, gives agents only a role line.
+- The child prints raw `<tool_call>` text: that's a local model struggling with a long prompt. Work through the checklist in [Lean prompts for local models](#lean-prompts-for-local-models), then try lean mode for that model.
 - "Unknown agent": agent files go in `~/.pi/agent/agents/` or `.pi/agents/`, end in `.md`, and need `name` and `description` in their frontmatter. Check `agentScope` as well.
 - Timeouts: raise `timeoutMinutes`, or lower `concurrency` if your model server is queueing children.
 

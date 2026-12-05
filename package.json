@@ -1,6 +1,6 @@
 {
   "name": "pi-superpowers",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Superpowers skills for the Pi coding agent, with resumable subagents, model tiers, todos and web tools",
   "license": "MIT",
   "type": "module",
@@ -13,11 +13,12 @@
     "debugging"
   ],
   "engines": {
-    "node": ">=22.18"
+    "node": ">=22.19.0"
   },
   "scripts": {
     "test": "node --test tests/*.test.mjs",
     "sync-upstream": "bash scripts/sync-upstream.sh",
+    "check-upstream": "bash scripts/sync-upstream.sh --check",
     "eval": "node scripts/eval-skills.mjs",
     "typecheck": "bash scripts/typecheck.sh"
   },
@@ -45,6 +46,7 @@
     "references/",
     "skills/",
     "UPSTREAM.json",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md"
   ]
 }

@@ -12,19 +12,20 @@
  * - "full" (default): the child gets the agent's whole markdown body as an
  *   appended system prompt.
  *
- * - "lean" (opt-in, PI_SUBAGENT_PROMPT_MODE=lean): the child gets only a
- *   one-line role prefix, and unless the dispatch or agent names a model it
- *   resolves model and thinking from settings.json. Some local models (seen
- *   with Qwen via Ollama) emit tool calls as plain text when the system prompt
- *   grows; this mode trades the agent's instructions for more reliable tool
- *   calling on such models.
+ * - "lean": the child gets only a one-line role prefix. Some local models
+ *   (seen with Qwen via Ollama) emit tool calls as plain text when the system
+ *   prompt grows; this mode trades the agent's instructions for more reliable
+ *   tool calling on such models. Chosen per model in subagents.json
+ *   (`promptMode`), or for every child with PI_SUBAGENT_PROMPT_MODE=lean, which
+ *   additionally lets the child resolve model and thinking from its own
+ *   settings.json unless the dispatch or agent names a model.
  */
 
 import { randomBytes } from "node:crypto";
 import type { AgentConfig } from "./agent-config.ts";
-import type { ModelChoice } from "./subagent-config.ts";
+import type { ModelChoice, PromptMode, PromptModeSettings } from "./subagent-config.ts";
 
-export type PromptMode = "full" | "lean";
+export type { PromptMode } from "./subagent-config.ts";
 
 export const PROMPT_MODE_ENV = "PI_SUBAGENT_PROMPT_MODE";
 
@@ -49,6 +50,30 @@ export interface BuildChildArgsOptions {
 
 export function resolvePromptMode(env: Record<string, string | undefined>): PromptMode {
 	return env[PROMPT_MODE_ENV]?.trim().toLowerCase() === "lean" ? "lean" : "full";
+}
+
+export interface PromptPolicy {
+	mode: PromptMode;
+	source: "resume" | "env" | "model" | "default";
+}
+
+/**
+ * Pick a child's prompt mode. Precedence: the mode stored when a resumed child
+ * was first dispatched > PI_SUBAGENT_PROMPT_MODE=lean > promptMode.byModel for
+ * the resolved model (exact string) > promptMode.default.
+ */
+export function resolvePromptPolicy(input: {
+	env: Record<string, string | undefined>;
+	promptMode: PromptModeSettings;
+	model?: string;
+	stored?: PromptMode;
+}): PromptPolicy {
+	if (input.stored) return { mode: input.stored, source: "resume" };
+	if (resolvePromptMode(input.env) === "lean") return { mode: "lean", source: "env" };
+	if (input.model !== undefined && Object.hasOwn(input.promptMode.byModel, input.model)) {
+		return { mode: input.promptMode.byModel[input.model], source: "model" };
+	}
+	return { mode: input.promptMode.default, source: "default" };
 }
 
 /**
@@ -197,12 +222,20 @@ function trimArgs(args: unknown): Record<string, unknown> {
 	return out;
 }
 
+/** One assistant message's usage, with the provider and model that produced it. */
+export interface ChildUsageRecord {
+	provider: string;
+	model: string;
+	usage: Record<string, unknown>;
+}
+
 /**
  * Accumulates one child's JSON events. Messages are held in memory only for
  * computing the answer; what is stored in the parent session is `snapshot()`.
  */
 export class ChildEventCollector {
 	readonly messages: OutputMessage[] = [];
+	readonly usageRecords: ChildUsageRecord[] = [];
 	readonly usage: ChildUsage = emptyUsage();
 	items: DisplayItem[] = [];
 	sessionId?: string;
@@ -231,6 +264,14 @@ export class ChildEventCollector {
 			this.usage.cacheWrite += num(u.cacheWrite);
 			this.usage.cost += num((u.cost as Record<string, unknown> | undefined)?.total);
 			this.usage.contextTokens = num(u.totalTokens);
+		}
+		const isNum = (v: unknown) => typeof v === "number" && Number.isFinite(v);
+		if (
+			typeof msg.provider === "string" && msg.provider &&
+			typeof msg.model === "string" && msg.model &&
+			u && typeof u === "object" && isNum(u.input) && isNum(u.output)
+		) {
+			this.usageRecords.push({ provider: msg.provider, model: msg.model, usage: u });
 		}
 		this.model ??= childModelLabel({ provider: msg.provider, model: msg.model });
 		if (typeof msg.stopReason === "string") this.stopReason = msg.stopReason;

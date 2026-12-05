@@ -10,6 +10,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { isValidChildSessionId } from "./subagent-child.ts";
+import type { PromptMode } from "./subagent-config.ts";
 
 export interface ChildRunOptions {
 	command: string;
@@ -152,6 +153,28 @@ export function runChildProcess(opts: ChildRunOptions): Promise<ChildRunOutcome>
 // ---------------------------------------------------------------------------
 
 /**
+ * Run a child and settle it: `cleanup` always runs first, then `recordUsage`
+ * once. Recording can throw (a stale Pi context after /new, /resume or a
+ * reload); that is swallowed so it never skips cleanup or replaces the run's
+ * own result or error.
+ */
+export async function settleChildRun<T>(
+	run: () => Promise<T>,
+	opts: { cleanup: () => void; recordUsage: () => void },
+): Promise<T> {
+	try {
+		return await run();
+	} finally {
+		opts.cleanup();
+		try {
+			opts.recordUsage();
+		} catch {
+			/* usage could not be recorded; the run's outcome stands */
+		}
+	}
+}
+
+/**
  * What `resume` needs to reopen a child exactly as it was dispatched. Stored
  * next to the child's session file as `<id>.subagent.json`.
  */
@@ -160,6 +183,8 @@ export interface ChildSessionMeta {
 	agent: string;
 	model?: string;
 	thinking?: string;
+	/** Prompt mode chosen at first dispatch and reused on resume. Absent for sessions created before it was stored. */
+	promptMode?: PromptMode;
 	cwd: string;
 	createdAt: string;
 	parentSessionId?: string;

@@ -6,7 +6,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
-import { buildDoctorReport } from "../extensions/lib/doctor.ts";
+import { buildDoctorReport, compareVersions } from "../extensions/lib/doctor.ts";
 import { buildSubagentRecap, collectResumableChildren } from "../extensions/lib/subagent-run.ts";
 import { buildTodoRecap } from "../extensions/lib/todo-state.ts";
 
@@ -80,6 +80,17 @@ describe("buildDoctorReport", () => {
     sessionModel: "ollama/qwen",
   };
 
+  it("reports the subagent prompt mode after the tiers line", () => {
+    const base = healthy;
+    const report = (input) => buildDoctorReport(input).lines;
+    const has = (lines, line) => assert.ok(lines.includes(line), `${line}\n---\n${lines.join("\n")}`);
+    has(report({ ...base, promptMode: { default: "full", byModel: {}, envLean: false } }), "✓ subagent prompt mode: full");
+    has(report({ ...base, promptMode: { default: "full", byModel: { "ollama/q": "lean" }, envLean: false } }), "✓ subagent prompt mode: full; lean for ollama/q");
+    has(report({ ...base, promptMode: { default: "full", byModel: {}, envLean: true } }), "! subagent prompt mode: lean for every model (PI_SUBAGENT_PROMPT_MODE=lean overrides subagents.json)");
+    const lines = report({ ...base, promptMode: { default: "full", byModel: {}, envLean: false } });
+    assert.ok(lines.findIndex((l) => l.includes("subagent prompt mode")) === lines.findIndex((l) => l.includes("subagent tiers")) + 1);
+  });
+
   it("reports a healthy install with no problems", () => {
     const { lines, problems } = buildDoctorReport(healthy);
     assert.equal(problems, 0);
@@ -103,5 +114,39 @@ describe("buildDoctorReport", () => {
     assert.ok(lines.some((l) => l.startsWith("! tools not active: subagent")));
     assert.ok(lines.some((l) => l.includes("/subagent-models")));
     assert.ok(lines.some((l) => l.includes("/web-key")));
+  });
+
+  it("shows settings warnings as ! lines without counting a problem", () => {
+    const { lines, problems } = buildDoctorReport({ ...healthy, settingsWarnings: ["subagents.json: promptMode.default must be full or lean"] });
+    assert.equal(problems, 0);
+    assert.ok(lines.includes("! subagent settings: subagents.json: promptMode.default must be full or lean"), lines.join("\n"));
+    assert.ok(!lines.some((l) => l.includes("ignored")));
+  });
+
+  it("reports the Pi version, and fails when it is older than required", () => {
+    const ok = buildDoctorReport({ ...healthy, piVersion: "1.8.0" });
+    assert.equal(ok.lines[1], "✓ Pi 1.8.0");
+    assert.equal(ok.problems, 0);
+    const old = buildDoctorReport({ ...healthy, piVersion: "1.1.0" });
+    assert.equal(old.lines[1], "✗ Pi 1.1.0 is older than the required 1.8.0 — update Pi (pi update)");
+    assert.equal(old.problems, 1);
+  });
+
+  it("warns, without failing, when the Pi version is unknown", () => {
+    for (const v of [undefined, "", "garbage"]) {
+      const r = buildDoctorReport({ ...healthy, piVersion: v });
+      assert.ok(r.lines[1].startsWith("! Pi version unknown"));
+      assert.equal(r.problems, 0);
+    }
+  });
+});
+
+describe("compareVersions", () => {
+  it("compares the numeric major.minor.patch prefix and ignores suffixes", () => {
+    assert.ok(compareVersions("1.10.0", "1.8.0") > 0);
+    assert.ok(compareVersions("1.1.0", "1.8.0") < 0);
+    assert.equal(compareVersions("1.8.0", "1.8.0"), 0);
+    assert.equal(compareVersions("1.8.0-beta.1", "1.8.0"), 0);
+    assert.ok(compareVersions("2.0.0", "1.8.0") > 0);
   });
 });

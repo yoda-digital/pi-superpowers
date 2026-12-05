@@ -20,7 +20,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { StringEnum } from "@earendil-works/pi-ai";
+import { stringEnum } from "../string-enum.ts";
 import {
 	CONFIG_DIR_NAME,
 	type ExtensionAPI,
@@ -29,6 +29,7 @@ import {
 	type ThemeColor,
 	withFileMutationQueue,
 } from "@earendil-works/pi-coding-agent";
+import type { Usage } from "@earendil-works/pi-ai";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { CHILD_ENV } from "../lib/bootstrap.ts";
@@ -37,15 +38,19 @@ import {
 	buildChildTask,
 	ChildEventCollector,
 	type ChildUsage,
+	type ChildUsageRecord,
 	type DisplayItem,
 	emptyUsage,
 	newChildSessionId,
 	type PromptMode,
 	resolvePromptMode,
+	resolvePromptPolicy,
 	shouldAppendSystemPrompt,
 } from "../lib/subagent-child.ts";
 import {
 	loadSettings,
+	settingsResultPrefix,
+	subagentModelsRefusal,
 	type ModelChoice,
 	resolveModelChoice,
 	type SubagentSettings,
@@ -61,6 +66,7 @@ import {
 	isDirectory,
 	isPathInside,
 	pruneChildSessions,
+	settleChildRun,
 	touchDir,
 	runChildProcess,
 	writeChildMeta,
@@ -261,19 +267,6 @@ function totalUsage(results: SingleResult[]) {
 	return t;
 }
 
-/** Children's usage in Pi's shape, so it counts toward the session totals. */
-function toPiUsage(results: SingleResult[]) {
-	const t = totalUsage(results);
-	return {
-		input: t.input,
-		output: t.output,
-		cacheRead: t.cacheRead,
-		cacheWrite: t.cacheWrite,
-		totalTokens: t.input + t.output + t.cacheRead + t.cacheWrite,
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: t.cost },
-	};
-}
-
 async function mapWithConcurrencyLimit<TIn, TOut>(
 	items: TIn[],
 	concurrency: number,
@@ -331,9 +324,10 @@ interface DispatchContext {
 	parentThinking?: string;
 	parentSessionId?: string;
 	projectTrusted: boolean;
-	promptMode: PromptMode;
 	settings: SubagentSettings;
 	signal?: AbortSignal;
+	/** Records a child's per-message usage on the parent session (pi.appendUsage). */
+	recordUsage(agentName: string, records: ChildUsageRecord[]): void;
 }
 
 interface ChildRequest {
@@ -345,7 +339,7 @@ interface ChildRequest {
 	thinking?: string;
 	step?: number;
 	/** Reopen this child session instead of starting a new one. */
-	resume?: { id: string; dir: string; model?: string; thinking?: string };
+	resume?: { id: string; dir: string; model?: string; thinking?: string; promptMode?: PromptMode };
 }
 
 type OnResult = (partial: SingleResult) => void;
@@ -364,7 +358,15 @@ async function runChild(dc: DispatchContext, req: ChildRequest, onUpdate?: OnRes
 		parentModel: dc.parentModel,
 		parentThinking: dc.parentThinking,
 		tiers: dc.settings.tiers,
-		lean: dc.promptMode === "lean",
+		// Only the environment variable lets the child pick its own default model; subagents.json lean is prompt-only.
+		lean: resolvePromptMode(process.env) === "lean",
+	});
+	// A resumed child keeps the prompt mode it was first dispatched with.
+	const { mode: promptMode } = resolvePromptPolicy({
+		env: process.env,
+		promptMode: dc.settings.promptMode,
+		model: choice.model,
+		stored: req.resume?.promptMode,
 	});
 
 	if (dc.signal?.aborted) throw new Error("Subagent was aborted");
@@ -405,12 +407,12 @@ async function runChild(dc: DispatchContext, req: ChildRequest, onUpdate?: OnRes
 	runningChildren.add(sessionId);
 
 	let tmp: { dir: string; filePath: string } | null = null;
-	try {
-		if (shouldAppendSystemPrompt(agent, dc.promptMode)) tmp = await writePromptToTempFile(agent.name, agent.systemPrompt);
+	return settleChildRun(async () => {
+		if (shouldAppendSystemPrompt(agent, promptMode)) tmp = await writePromptToTempFile(agent.name, agent.systemPrompt);
 		const args = buildChildArgs({
 			agent,
 			choice,
-			promptMode: dc.promptMode,
+			promptMode,
 			session: { dir: sessionDir, id: sessionId },
 			// The parent's trust covers its own project, not a directory elsewhere that the model named.
 			projectTrusted: dc.projectTrusted && isPathInside(cwd, dc.cwd),
@@ -424,6 +426,7 @@ async function runChild(dc: DispatchContext, req: ChildRequest, onUpdate?: OnRes
 				agent: agent.name,
 				model: choice.model,
 				thinking: choice.thinking,
+				promptMode,
 				cwd,
 				createdAt: new Date().toISOString(),
 				parentSessionId: dc.parentSessionId,
@@ -437,7 +440,7 @@ async function runChild(dc: DispatchContext, req: ChildRequest, onUpdate?: OnRes
 			args: invocation.args,
 			cwd,
 			env: { ...process.env, [CHILD_ENV]: "1" },
-			stdin: req.resume ? req.task : buildChildTask(agent, req.task, dc.promptMode),
+			stdin: req.resume ? req.task : buildChildTask(agent, req.task, promptMode),
 			signal: dc.signal,
 			timeoutMs: dc.settings.timeoutMinutes * 60_000,
 			onEvent: (event) => {
@@ -456,10 +459,14 @@ async function runChild(dc: DispatchContext, req: ChildRequest, onUpdate?: OnRes
 		result.sessionFile = findChildSessionFile(sessionDir, sessionId);
 		if (outcome.aborted) throw new Error("Subagent was aborted");
 		return result;
-	} finally {
-		runningChildren.delete(sessionId);
-		if (tmp) fs.rmSync(tmp.dir, { recursive: true, force: true });
-	}
+	}, {
+		cleanup: () => {
+			runningChildren.delete(sessionId);
+			if (tmp) fs.rmSync(tmp.dir, { recursive: true, force: true });
+		},
+		// Whatever ended the run (success, failure, timeout, abort), the turns that completed were paid for.
+		recordUsage: () => dc.recordUsage(agent.name, collector.usageRecords),
+	});
 }
 
 // ---------------------------------------------------------------------------
@@ -471,7 +478,7 @@ async function runChild(dc: DispatchContext, req: ChildRequest, onUpdate?: OnRes
 const modelField = (description?: string) =>
 	Type.Optional(Type.String(description ? { description } : {}));
 const thinkingField = (description?: string) =>
-	Type.Optional(StringEnum(THINKING_LEVELS, description ? { description } : {}));
+	Type.Optional(stringEnum(THINKING_LEVELS, description ? { description } : {}));
 
 const ChildSpec = Type.Object({
 	agent: Type.String(),
@@ -493,7 +500,7 @@ const SubagentParams = Type.Object({
 	thinking: thinkingField("Thinking level"),
 	cwd: Type.Optional(Type.String({ description: "Working directory (default: the session's)" })),
 	agentScope: Type.Optional(
-		StringEnum(["user", "project", "both"] as const, {
+		stringEnum(["user", "project", "both"] as const, {
 			description: `Agent sources to search. Default "${DEFAULT_AGENT_SCOPE}": package, user and project`,
 		}),
 	),
@@ -538,9 +545,11 @@ export default function (pi: ExtensionAPI) {
 		description: "Map the subagent model tiers (cheap, mid, top) to models",
 		handler: async (_args, ctx) => {
 			const file = settingsPath();
-			const { settings, error } = loadSettings(file);
-			if (error) {
-				ctx.ui.notify(`Cannot read ${file}: ${error}. Fix or delete it first.`, "error");
+			const loaded = loadSettings(file);
+			const { settings } = loaded;
+			const refusal = subagentModelsRefusal(file, loaded);
+			if (refusal) {
+				ctx.ui.notify(refusal, "error");
 				return;
 			}
 			if (!ctx.hasUI) return;
@@ -587,20 +596,26 @@ export default function (pi: ExtensionAPI) {
 
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
 			const agentScope: AgentScope = params.agentScope ?? DEFAULT_AGENT_SCOPE;
-			const { settings, error: settingsError } = loadSettings(settingsPath());
+			const loadedSettings = loadSettings(settingsPath());
+			const { settings } = loadedSettings;
 			const dc: DispatchContext = {
 				cwd: ctx.cwd,
 				parentModel: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
 				parentThinking: ctx.thinkingLevel,
 				parentSessionId: ctx.sessionManager.getSessionId(),
 				projectTrusted: ctx.isProjectTrusted(),
-				promptMode: resolvePromptMode(process.env),
 				settings,
 				signal,
+				recordUsage: (agentName, records) => {
+					for (const r of records) {
+						// The collector only keeps records whose usage has numeric input and output.
+						pi.appendUsage({ kind: "subagent", provider: r.provider, model: r.model, usage: r.usage as unknown as Usage, note: agentName });
+					}
+				},
 			};
 			const discovery = discoverAgents(ctx.cwd, agentScope);
 			const agents = discovery.agents;
-			const warning = settingsError ? `[warning: subagent settings ignored — ${settingsError}]\n\n` : "";
+			const warning = settingsResultPrefix(loadedSettings);
 
 			const hasChain = (params.chain?.length ?? 0) > 0;
 			const hasTasks = (params.tasks?.length ?? 0) > 0;
@@ -631,7 +646,6 @@ export default function (pi: ExtensionAPI) {
 					})),
 					...(isError && results.length === 0 ? { error: text } : {}),
 				},
-				...(results.length ? { usage: toPiUsage(results) } : {}),
 				...(isError ? { isError: true } : {}),
 			});
 			const availableList = () => agents.map((a) => `${a.name} (${agentOrigin(a)})`).join(", ") || "none";
@@ -695,7 +709,7 @@ export default function (pi: ExtensionAPI) {
 						cwd: found.meta.cwd,
 						model: params.model,
 						thinking: params.thinking,
-						resume: { id: found.meta.id, dir: found.dir, model: found.meta.model, thinking: found.meta.thinking },
+						resume: { id: found.meta.id, dir: found.dir, model: found.meta.model, thinking: found.meta.thinking, promptMode: found.meta.promptMode },
 					},
 					(partial) => onUpdate?.({ content: [{ type: "text", text: partial.output || "(running...)" }], details: makeDetails([partial]) }),
 				);

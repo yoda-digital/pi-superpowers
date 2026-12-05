@@ -27,6 +27,7 @@ import {
   isValidChildSessionId,
   newChildSessionId,
   resolvePromptMode,
+  resolvePromptPolicy,
   shouldAppendSystemPrompt,
 } from "../extensions/lib/subagent-child.ts";
 import {
@@ -35,6 +36,8 @@ import {
   loadSettings,
   normalizeSettings,
   resolveModelChoice,
+  settingsResultPrefix,
+  subagentModelsRefusal,
 } from "../extensions/lib/subagent-config.ts";
 import {
   childSessionDir,
@@ -43,6 +46,7 @@ import {
   isDirectory,
   isPathInside,
   pruneChildSessions,
+  settleChildRun,
   touchDir,
   runChildProcess,
   writeChildMeta,
@@ -218,7 +222,27 @@ describe("childModelLabel", () => {
   });
 });
 
+const usage = (input, output, cost) => ({ input, output, cacheRead: 0, cacheWrite: 0, totalTokens: input + output, cost: { total: cost } });
+const assistantEnd = (over) => ({ type: "message_end", message: { role: "assistant", content: [], ...over } });
+
 describe("ChildEventCollector", () => {
+  it("keeps one usage record per assistant message, with its own provider and model", () => {
+    const c = new ChildEventCollector();
+    c.handle(assistantEnd({ provider: "a", model: "m1", usage: usage(10, 5, 0.01) }));
+    c.handle(assistantEnd({ provider: "b", model: "m2", usage: usage(20, 7, 0.02) }));
+    assert.deepEqual(c.usageRecords.map((r) => [r.provider, r.model, r.usage.input]), [["a", "m1", 10], ["b", "m2", 20]]);
+  });
+
+  it("records nothing for messages without provider, model or numeric usage", () => {
+    const c = new ChildEventCollector();
+    c.handle(assistantEnd({ model: "m", usage: usage(1, 1, 0) })); // no provider
+    c.handle(assistantEnd({ provider: "a", model: "m" })); // no usage
+    c.handle(assistantEnd({ provider: "a", model: "m", usage: { input: "x", output: 1 } }));
+    c.handle({ type: "message_end", message: { role: "toolResult", content: [] } });
+    assert.deepEqual(c.usageRecords, []);
+    assert.equal(c.usage.turns, 3); // existing aggregate unchanged
+  });
+
   it("records the session id, usage, model, stop reason and a trimmed display list", () => {
     const c = new ChildEventCollector();
     c.handle({ type: "session", id: "scout-1" });
@@ -289,13 +313,83 @@ describe("settings", () => {
     assert.deepEqual(loadSettings(join(scratch, "missing.json")), { settings: DEFAULT_SETTINGS });
   });
 
+  it("promptMode: defaults to full, keeps valid entries, reports each invalid part", () => {
+    assert.deepEqual(normalizeSettings({}).promptMode, { default: "full", byModel: {} });
+    assert.deepEqual(
+      normalizeSettings({ promptMode: { default: "lean", byModel: { "ollama/q": "lean", "x/y": "full" } } }).promptMode,
+      { default: "lean", byModel: { "ollama/q": "lean", "x/y": "full" } });
+    for (const bad of ["lean", ["lean"], null, 7, { default: "LEAN" }, { default: "brief" }, { byModel: ["a"] }, { byModel: { "a/b": "fast" } }]) {
+      const problems = [];
+      assert.deepEqual(normalizeSettings({ promptMode: bad }, problems).promptMode, { default: "full", byModel: {} });
+      assert.ok(problems.length >= 1, JSON.stringify(bad));
+    }
+    // one bad entry does not discard the good ones
+    const p = [];
+    assert.deepEqual(normalizeSettings({ promptMode: { byModel: { "a/b": "lean", "c/d": "nope" } } }, p).promptMode.byModel, { "a/b": "lean" });
+    assert.match(p[0], /c\/d/);
+    // loadSettings surfaces it
+    const file = join(scratch, "prompt-mode.json");
+    writeFileSync(file, JSON.stringify({ promptMode: { default: "brief" } }));
+    assert.match(loadSettings(file).warnings[0], /promptMode\.default/);
+  });
+
+  it("invalid promptMode parts are non-fatal warnings, not an error", () => {
+    const file = join(scratch, "prompt-mode-warn.json");
+    writeFileSync(file, JSON.stringify({ tiers: { top: "x/y" }, promptMode: { default: "brief" } }));
+    const r = loadSettings(file);
+    assert.equal(r.error, undefined);
+    assert.equal(r.warnings.length, 1);
+    assert.deepEqual(r.settings.tiers, { top: "x/y" });
+  });
+
+  it("subagent result prefix: 'ignored' only for an unreadable file, warnings never claim it", () => {
+    const bad = join(scratch, "prefix-bad.json");
+    writeFileSync(bad, "{ nope");
+    assert.match(settingsResultPrefix(loadSettings(bad)), /settings ignored/);
+    const warnFile = join(scratch, "prefix-warn.json");
+    writeFileSync(warnFile, JSON.stringify({ promptMode: { default: "brief" } }));
+    const prefix = settingsResultPrefix(loadSettings(warnFile));
+    assert.match(prefix, /promptMode\.default/);
+    assert.doesNotMatch(prefix, /ignored/);
+    assert.equal(settingsResultPrefix(loadSettings(join(scratch, "missing.json"))), "");
+  });
+
+  it("/subagent-models refuses only an unreadable file, not promptMode warnings", () => {
+    const bad = join(scratch, "models-bad.json");
+    writeFileSync(bad, "{ nope");
+    assert.match(subagentModelsRefusal(bad, loadSettings(bad)), /Fix or delete it first/);
+    const warnFile = join(scratch, "models-warn.json");
+    writeFileSync(warnFile, JSON.stringify({ promptMode: { default: "brief" } }));
+    assert.equal(subagentModelsRefusal(warnFile, loadSettings(warnFile)), undefined);
+  });
+
   it("the tier names are cheap, mid, top", () => {
     assert.deepEqual([...TIERS], ["cheap", "mid", "top"]);
   });
 });
 
+describe("resolvePromptPolicy", () => {
+  it("stored > env > byModel (exact) > default", () => {
+    const pm = { default: "full", byModel: { "ollama/q": "lean" } };
+    assert.deepEqual(resolvePromptPolicy({ env: {}, promptMode: pm }), { mode: "full", source: "default" });
+    assert.deepEqual(resolvePromptPolicy({ env: {}, promptMode: pm, model: "ollama/q" }), { mode: "lean", source: "model" });
+    assert.deepEqual(resolvePromptPolicy({ env: {}, promptMode: pm, model: "Ollama/Q" }), { mode: "full", source: "default" }); // exact match
+    assert.deepEqual(resolvePromptPolicy({ env: { PI_SUBAGENT_PROMPT_MODE: "lean" }, promptMode: pm, model: "x/y" }), { mode: "lean", source: "env" });
+    assert.deepEqual(resolvePromptPolicy({ env: {}, promptMode: { default: "lean", byModel: { "x/y": "full" } }, model: "x/y" }), { mode: "full", source: "model" });
+    // resume: stored mode wins over env and over a changed byModel entry
+    assert.deepEqual(resolvePromptPolicy({ env: { PI_SUBAGENT_PROMPT_MODE: "lean" }, promptMode: pm, model: "x/y", stored: "full" }), { mode: "full", source: "resume" });
+    assert.deepEqual(resolvePromptPolicy({ env: {}, promptMode: pm, model: "ollama/q", stored: "full" }), { mode: "full", source: "resume" });
+    // resume of a pre-change session (nothing stored) resolves afresh
+    assert.deepEqual(resolvePromptPolicy({ env: {}, promptMode: pm, model: "ollama/q", stored: undefined }), { mode: "lean", source: "model" });
+  });
+});
+
 describe("resolveModelChoice", () => {
   const parent = { parentModel: "ollama/big", parentThinking: "medium", tiers: { cheap: "ollama/small", top: "ollama/best" } };
+
+  it("config-driven lean is prompt-only: without lean the parent model is inherited", () => {
+    assert.deepEqual(resolveModelChoice({ parentModel: "ollama/q", tiers: {} }), { model: "ollama/q", thinking: undefined, source: "parent" });
+  });
 
   it("inherits the parent model and its thinking level by default", () => {
     assert.deepEqual(resolveModelChoice(parent), { model: "ollama/big", thinking: "medium", source: "parent" });
@@ -337,6 +431,41 @@ describe("resolveModelChoice", () => {
 // ---------------------------------------------------------------------------
 // Runner, against a fake `pi`
 // ---------------------------------------------------------------------------
+
+describe("settleChildRun", () => {
+  const harness = (recordUsage) => {
+    const calls = { cleanup: 0, record: 0 };
+    const opts = {
+      cleanup: () => calls.cleanup++,
+      recordUsage: () => {
+        calls.record++;
+        recordUsage();
+      },
+    };
+    return { calls, opts };
+  };
+  const stale = () => {
+    throw new Error("stale extension context");
+  };
+
+  it("returns the run's result and cleans up when recordUsage throws", async () => {
+    const { calls, opts } = harness(stale);
+    assert.equal(await settleChildRun(async () => "done", opts), "done");
+    assert.deepEqual(calls, { cleanup: 1, record: 1 });
+  });
+
+  it("propagates the run's own error, not recordUsage's", async () => {
+    const { calls, opts } = harness(stale);
+    await assert.rejects(settleChildRun(async () => { throw new Error("Subagent was aborted"); }, opts), /aborted/);
+    assert.deepEqual(calls, { cleanup: 1, record: 1 });
+  });
+
+  it("cleans up before recording usage", async () => {
+    const order = [];
+    await settleChildRun(async () => 1, { cleanup: () => order.push("cleanup"), recordUsage: () => order.push("record") });
+    assert.deepEqual(order, ["cleanup", "record"]);
+  });
+});
 
 function runFake(mode, over = {}) {
   const events = [];
@@ -440,6 +569,14 @@ describe("runChildProcess", () => {
     assert.equal(outcome.exitSignal, "SIGKILL");
   });
 
+  it("an aborted child still yields the usage of its completed turns", async () => {
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 400);
+    const { outcome, c } = await runFake("turn-then-hang", { signal: ac.signal });
+    assert.equal(outcome.aborted, true);
+    assert.equal(c.usageRecords.length, 1);
+  });
+
   it("stops the child on abort", async () => {
     const ac = new AbortController();
     setTimeout(() => ac.abort(), 200);
@@ -473,6 +610,14 @@ describe("child session store", () => {
     assert.equal(found.meta.agent, "reviewer");
     assert.equal(findChildSession(root, mine, "nope-1"), null);
     assert.equal(findChildSession(root, mine, "../parent-b/impl-2"), null, "ids cannot traverse directories");
+  });
+
+  it("stores the prompt mode chosen at first dispatch; older metas have none", () => {
+    const dir = childSessionDir(root, "parent-pm");
+    writeChildMeta(dir, { id: "pm-1", agent: "implementer", cwd: "/w", createdAt: "t", promptMode: "lean" });
+    writeChildMeta(dir, { id: "pm-2", agent: "implementer", cwd: "/w", createdAt: "t" });
+    assert.equal(findChildSession(root, dir, "pm-1").meta.promptMode, "lean");
+    assert.equal(findChildSession(root, dir, "pm-2").meta.promptMode, undefined);
   });
 
   it("locates the child's transcript file", () => {

@@ -25,6 +25,13 @@ const isDir = (p) => {
   }
 };
 
+const listTsFiles = (dir) =>
+  readdirSync(dir).flatMap((name) => {
+    const full = join(dir, name);
+    if (isDir(full)) return listTsFiles(full);
+    return name.endsWith(".ts") ? [full] : [];
+  });
+
 const pkg = JSON.parse(read("package.json"));
 const readme = read("README.md");
 const piTools = read("references", "pi-tools.md");
@@ -39,7 +46,24 @@ const shippedSkills = readdirSync(skillsDir).filter((d) => isDir(join(skillsDir,
 
 // ---------------------------------------------------------------------------
 
+describe("tool schemas", () => {
+  it("extensions build enum parameters through extensions/string-enum.ts only", () => {
+    const offenders = listTsFiles(join(projectRoot, "extensions"))
+      .filter((f) => !f.endsWith("string-enum.ts"))
+      .filter((f) => /\bStringEnum\(/.test(readFileSync(f, "utf8")));
+    assert.deepEqual(offenders, []);
+  });
+});
+
 describe("package manifest", () => {
+  it("is release 2.4.0 with the Pi 1.8 and Node 22.19 floors, and ships its changelog", () => {
+    assert.equal(pkg.version, "2.4.0");
+    assert.equal(pkg.engines.node, ">=22.19.0");
+    assert.ok(pkg.files.includes("CHANGELOG.md"));
+    assert.match(read("CHANGELOG.md"), /^## \[2\.4\.0\] - \d{4}-\d{2}-\d{2}$/m);
+    assert.match(read("README.md"), /Pi (>=|≥) ?1\.8/);
+  });
+
   it("every declared extension exists", () => {
     for (const ext of pkg.pi.extensions) assert.ok(existsSync(join(projectRoot, ext)), ext);
   });
@@ -74,7 +98,7 @@ describe("package manifest", () => {
 });
 
 describe("skills", () => {
-  it("ships the 15 Superpowers skills of upstream v7", () => {
+  it("ships the 15 Superpowers skills of upstream v7.0.2", () => {
     assert.deepEqual(shippedSkills, [
       "brainstorming",
       "diagnosing-superpowers",
@@ -105,9 +129,25 @@ describe("skills", () => {
 
   it("UPSTREAM.json pins the vendored upstream commit", () => {
     const up = JSON.parse(read("UPSTREAM.json"));
+    assert.equal(up.ref, "v7.0.2");
     assert.equal(up.repo, "obra/superpowers");
     assert.match(up.ref, /\S/);
     assert.match(up.commit, /^[0-9a-f]{40}$/);
+  });
+
+  it("vendors the 7.0.2 skill layout", () => {
+    for (const f of [
+      "skills/subagent-driven-development/references/fix-loop.md",
+      "skills/subagent-driven-development/scripts/sdd-repo",
+      "skills/writing-skills/references/bulletproofing.md",
+    ]) assert.ok(existsSync(join(projectRoot, f)), f);
+    for (const f of [
+      "skills/systematic-debugging/test-pressure-1.md",
+      "skills/systematic-debugging/CREATION-LOG.md",
+      "skills/writing-skills/persuasion-principles.md",
+    ]) assert.ok(!existsSync(join(projectRoot, f)), f);
+    // helper scripts keep their executable bit
+    assert.ok(statSync(join(projectRoot, "skills/subagent-driven-development/scripts/task-brief")).mode & 0o100);
   });
 
   it("the Pi overlay in using-superpowers/references matches references/ (run scripts/sync-upstream.sh)", () => {
@@ -192,6 +232,10 @@ describe("references/pi-tools.md", () => {
     for (const t of registeredTools) assert.ok(named.has(t), `pi-tools.md does not mention ${t}`);
   });
 
+  it("covers 7.0.2's helper script conventions", () => {
+    assert.match(piTools, /-C <dir>/);
+  });
+
   it("maps the general-purpose template to a shipped agent", () => {
     assert.match(piTools, /`Subagent \(general-purpose\):`[^\n]*`agent: "general-purpose"`/);
     assert.ok(shippedAgents.includes("general-purpose"));
@@ -265,5 +309,17 @@ describe("web tools", () => {
     for (const t of webToolNames) assert.ok(readme.includes(`\`${t}\``), t);
     assert.match(readme, /\/web-key/);
     assert.match(readme, /TAVILY_API_KEY/);
+  });
+});
+
+describe("CI", () => {
+  const ci = read(".github/workflows/ci.yml");
+
+  it("runs weekly, tests Pi 1.8.0 and latest, and checks upstream drift", () => {
+    assert.match(ci, /schedule:/);
+    assert.match(ci, /pi: \[\s*["']?1\.8\.0["']?,\s*["']?latest["']?\s*\]/);
+    assert.match(ci, /pi-coding-agent@\$\{\{ matrix\.pi \}\}/);
+    assert.match(ci, /sync-upstream\.sh --check/);
+    assert.equal(pkg.scripts["check-upstream"], "bash scripts/sync-upstream.sh --check");
   });
 });
