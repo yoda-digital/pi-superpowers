@@ -46,7 +46,7 @@ export default function superpowersPiExtension(pi: ExtensionAPI): void {
 			// Imported here, not at the top: the module must load without Pi so the tests run the real extension.
 			const { getAgentDir, VERSION } = await import("@earendil-works/pi-coding-agent");
 			const agentDir = getAgentDir();
-			const { settings, error } = loadSettings(join(agentDir, "superpowers", "subagents.json"));
+			const { settings, error, warnings } = loadSettings(join(agentDir, "superpowers", "subagents.json"));
 			const childDir = childSessionDir(join(agentDir, "superpowers", "subagent-sessions"), ctx.sessionManager.getSessionId());
 			let childSessions = 0;
 			try {
@@ -72,6 +72,7 @@ export default function superpowersPiExtension(pi: ExtensionAPI): void {
 				activeTools: pi.getActiveTools(),
 				tiers: settings.tiers,
 				settingsError: error,
+				settingsWarnings: warnings,
 				childSessions,
 				tavilyKey,
 				sessionModel: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,

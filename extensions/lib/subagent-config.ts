@@ -125,11 +125,21 @@ export function normalizeSettings(raw: unknown, problems: string[] = []): Subage
 	};
 }
 
+/** What loadSettings found: the settings to use, plus what was wrong with the file. */
+export interface LoadedSettings {
+	settings: SubagentSettings;
+	/** The file could not be read as JSON; every setting is the default. */
+	error?: string;
+	/** Parts of a readable file that were invalid and fell back to defaults; everything else applies. */
+	warnings?: string[];
+}
+
 /**
- * Read the settings file. A missing file means defaults; a broken one is
- * reported through `error` instead of silently ignored.
+ * Read the settings file. A missing file means defaults; an unparsable one is
+ * reported through `error` (fatal: nothing applies), invalid parts of a
+ * readable one through `warnings` (non-fatal: the rest applies).
  */
-export function loadSettings(filePath: string): { settings: SubagentSettings; error?: string } {
+export function loadSettings(filePath: string): LoadedSettings {
 	let text: string;
 	try {
 		text = readFileSync(filePath, "utf8");
@@ -147,7 +157,19 @@ export function loadSettings(filePath: string): { settings: SubagentSettings; er
 	}
 	const problems: string[] = [];
 	const settings = normalizeSettings(parsed, problems);
-	return problems.length ? { settings, error: `${filePath}: ${problems.join("; ")}` } : { settings };
+	return problems.length ? { settings, warnings: problems.map((p) => `${filePath}: ${p}`) } : { settings };
+}
+
+/** The line put before a subagent result when the settings file had a problem, or "". */
+export function settingsResultPrefix(loaded: LoadedSettings): string {
+	if (loaded.error) return `[warning: subagent settings ignored — ${loaded.error}]\n\n`;
+	if (loaded.warnings?.length) return `[warning: subagent settings: ${loaded.warnings.join("; ")} (default used for those parts)]\n\n`;
+	return "";
+}
+
+/** Why /subagent-models must not rewrite the file, or undefined when it may. Only an unreadable file blocks it. */
+export function subagentModelsRefusal(filePath: string, loaded: LoadedSettings): string | undefined {
+	return loaded.error ? `Cannot read ${filePath}: ${loaded.error}. Fix or delete it first.` : undefined;
 }
 
 export function isTier(value: string): value is Tier {

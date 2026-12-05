@@ -49,6 +49,8 @@ import {
 } from "../lib/subagent-child.ts";
 import {
 	loadSettings,
+	settingsResultPrefix,
+	subagentModelsRefusal,
 	type ModelChoice,
 	resolveModelChoice,
 	type SubagentSettings,
@@ -540,9 +542,11 @@ export default function (pi: ExtensionAPI) {
 		description: "Map the subagent model tiers (cheap, mid, top) to models",
 		handler: async (_args, ctx) => {
 			const file = settingsPath();
-			const { settings, error } = loadSettings(file);
-			if (error) {
-				ctx.ui.notify(`Cannot read ${file}: ${error}. Fix or delete it first.`, "error");
+			const loaded = loadSettings(file);
+			const { settings } = loaded;
+			const refusal = subagentModelsRefusal(file, loaded);
+			if (refusal) {
+				ctx.ui.notify(refusal, "error");
 				return;
 			}
 			if (!ctx.hasUI) return;
@@ -589,7 +593,8 @@ export default function (pi: ExtensionAPI) {
 
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
 			const agentScope: AgentScope = params.agentScope ?? DEFAULT_AGENT_SCOPE;
-			const { settings, error: settingsError } = loadSettings(settingsPath());
+			const loadedSettings = loadSettings(settingsPath());
+			const { settings } = loadedSettings;
 			const dc: DispatchContext = {
 				cwd: ctx.cwd,
 				parentModel: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
@@ -607,7 +612,7 @@ export default function (pi: ExtensionAPI) {
 			};
 			const discovery = discoverAgents(ctx.cwd, agentScope);
 			const agents = discovery.agents;
-			const warning = settingsError ? `[warning: subagent settings ignored — ${settingsError}]\n\n` : "";
+			const warning = settingsResultPrefix(loadedSettings);
 
 			const hasChain = (params.chain?.length ?? 0) > 0;
 			const hasTasks = (params.tasks?.length ?? 0) > 0;

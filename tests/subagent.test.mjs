@@ -36,6 +36,8 @@ import {
   loadSettings,
   normalizeSettings,
   resolveModelChoice,
+  settingsResultPrefix,
+  subagentModelsRefusal,
 } from "../extensions/lib/subagent-config.ts";
 import {
   childSessionDir,
@@ -327,7 +329,37 @@ describe("settings", () => {
     // loadSettings surfaces it
     const file = join(scratch, "prompt-mode.json");
     writeFileSync(file, JSON.stringify({ promptMode: { default: "brief" } }));
-    assert.match(loadSettings(file).error, /promptMode\.default/);
+    assert.match(loadSettings(file).warnings[0], /promptMode\.default/);
+  });
+
+  it("invalid promptMode parts are non-fatal warnings, not an error", () => {
+    const file = join(scratch, "prompt-mode-warn.json");
+    writeFileSync(file, JSON.stringify({ tiers: { top: "x/y" }, promptMode: { default: "brief" } }));
+    const r = loadSettings(file);
+    assert.equal(r.error, undefined);
+    assert.equal(r.warnings.length, 1);
+    assert.deepEqual(r.settings.tiers, { top: "x/y" });
+  });
+
+  it("subagent result prefix: 'ignored' only for an unreadable file, warnings never claim it", () => {
+    const bad = join(scratch, "prefix-bad.json");
+    writeFileSync(bad, "{ nope");
+    assert.match(settingsResultPrefix(loadSettings(bad)), /settings ignored/);
+    const warnFile = join(scratch, "prefix-warn.json");
+    writeFileSync(warnFile, JSON.stringify({ promptMode: { default: "brief" } }));
+    const prefix = settingsResultPrefix(loadSettings(warnFile));
+    assert.match(prefix, /promptMode\.default/);
+    assert.doesNotMatch(prefix, /ignored/);
+    assert.equal(settingsResultPrefix(loadSettings(join(scratch, "missing.json"))), "");
+  });
+
+  it("/subagent-models refuses only an unreadable file, not promptMode warnings", () => {
+    const bad = join(scratch, "models-bad.json");
+    writeFileSync(bad, "{ nope");
+    assert.match(subagentModelsRefusal(bad, loadSettings(bad)), /Fix or delete it first/);
+    const warnFile = join(scratch, "models-warn.json");
+    writeFileSync(warnFile, JSON.stringify({ promptMode: { default: "brief" } }));
+    assert.equal(subagentModelsRefusal(warnFile, loadSettings(warnFile)), undefined);
   });
 
   it("the tier names are cheap, mid, top", () => {

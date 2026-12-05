@@ -32,6 +32,8 @@ export interface DoctorInput {
 	activeTools: string[];
 	tiers: Partial<Record<"cheap" | "mid" | "top", string>>;
 	settingsError?: string;
+	/** Invalid parts of a readable subagents.json; the rest applies. */
+	settingsWarnings?: string[];
 	/** Child sessions kept for resume under the current parent session. */
 	childSessions: number;
 	tavilyKey: boolean;
@@ -72,6 +74,7 @@ export function buildDoctorReport(input: DoctorInput): { lines: string[]; proble
 	else warn(`tools not active: ${inactive.join(", ")} (disabled by --tools/defaultTools, or an extension failed to load)`);
 
 	if (input.settingsError) fail(`subagent settings ignored: ${input.settingsError}`);
+	for (const w of input.settingsWarnings ?? []) warn(`subagent settings: ${w}`);
 	const tierText = (["cheap", "mid", "top"] as const)
 		.map((t) => `${t}=${input.tiers[t] ?? `(session: ${input.sessionModel ?? "?"})`}`)
 		.join(", ");

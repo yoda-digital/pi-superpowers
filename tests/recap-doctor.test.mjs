@@ -116,6 +116,13 @@ describe("buildDoctorReport", () => {
     assert.ok(lines.some((l) => l.includes("/web-key")));
   });
 
+  it("shows settings warnings as ! lines without counting a problem", () => {
+    const { lines, problems } = buildDoctorReport({ ...healthy, settingsWarnings: ["subagents.json: promptMode.default must be full or lean"] });
+    assert.equal(problems, 0);
+    assert.ok(lines.includes("! subagent settings: subagents.json: promptMode.default must be full or lean"), lines.join("\n"));
+    assert.ok(!lines.some((l) => l.includes("ignored")));
+  });
+
   it("reports the Pi version, and fails when it is older than required", () => {
     const ok = buildDoctorReport({ ...healthy, piVersion: "1.8.0" });
     assert.equal(ok.lines[1], "✓ Pi 1.8.0");
