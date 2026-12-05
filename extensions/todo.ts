@@ -8,7 +8,7 @@
  * because it is reconstructed by replaying every `todo` tool result in order.
  */
 
-import { StringEnum } from "@earendil-works/pi-ai";
+import { stringEnum } from "./string-enum.ts";
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { matchesKey, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
@@ -27,14 +27,14 @@ import {
 } from "./lib/todo-state.ts";
 
 // ---------------------------------------------------------------------------
-// Tool parameter schema (erasable — no `enum`, uses StringEnum)
+// Tool parameter schema (erasable — no `enum`, uses stringEnum)
 // ---------------------------------------------------------------------------
 
 const TodoParams = Type.Object({
-	action: StringEnum(ACTIONS),
+	action: stringEnum(ACTIONS),
 	text: Type.Optional(Type.String({ description: "Todo text (for add / rename)" })),
 	id: Type.Optional(Type.Number({ description: "Todo ID (for toggle / remove / rename / in_progress)" })),
-	priority: Type.Optional(StringEnum(PRIORITIES, { description: "Priority level (for add; defaults to medium)" })),
+	priority: Type.Optional(stringEnum(PRIORITIES, { description: "Priority level (for add; defaults to medium)" })),
 });
 
 /** What codemode scripts receive instead of the text: the list after the action. */
@@ -45,7 +45,7 @@ const TodoOutput = Type.Object({
 			text: Type.String(),
 			done: Type.Boolean(),
 			inProgress: Type.Boolean(),
-			priority: StringEnum(PRIORITIES),
+			priority: stringEnum(PRIORITIES),
 		}),
 	),
 	error: Type.Optional(Type.String()),

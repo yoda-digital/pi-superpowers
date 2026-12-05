@@ -20,7 +20,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { StringEnum } from "@earendil-works/pi-ai";
+import { stringEnum } from "../string-enum.ts";
 import {
 	CONFIG_DIR_NAME,
 	type ExtensionAPI,
@@ -471,7 +471,7 @@ async function runChild(dc: DispatchContext, req: ChildRequest, onUpdate?: OnRes
 const modelField = (description?: string) =>
 	Type.Optional(Type.String(description ? { description } : {}));
 const thinkingField = (description?: string) =>
-	Type.Optional(StringEnum(THINKING_LEVELS, description ? { description } : {}));
+	Type.Optional(stringEnum(THINKING_LEVELS, description ? { description } : {}));
 
 const ChildSpec = Type.Object({
 	agent: Type.String(),
@@ -493,7 +493,7 @@ const SubagentParams = Type.Object({
 	thinking: thinkingField("Thinking level"),
 	cwd: Type.Optional(Type.String({ description: "Working directory (default: the session's)" })),
 	agentScope: Type.Optional(
-		StringEnum(["user", "project", "both"] as const, {
+		stringEnum(["user", "project", "both"] as const, {
 			description: `Agent sources to search. Default "${DEFAULT_AGENT_SCOPE}": package, user and project`,
 		}),
 	),

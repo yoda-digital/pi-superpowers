@@ -25,6 +25,13 @@ const isDir = (p) => {
   }
 };
 
+const listTsFiles = (dir) =>
+  readdirSync(dir).flatMap((name) => {
+    const full = join(dir, name);
+    if (isDir(full)) return listTsFiles(full);
+    return name.endsWith(".ts") ? [full] : [];
+  });
+
 const pkg = JSON.parse(read("package.json"));
 const readme = read("README.md");
 const piTools = read("references", "pi-tools.md");
@@ -38,6 +45,15 @@ const skillsDir = join(projectRoot, "skills");
 const shippedSkills = readdirSync(skillsDir).filter((d) => isDir(join(skillsDir, d))).sort();
 
 // ---------------------------------------------------------------------------
+
+describe("tool schemas", () => {
+  it("extensions build enum parameters through extensions/string-enum.ts only", () => {
+    const offenders = listTsFiles(join(projectRoot, "extensions"))
+      .filter((f) => !f.endsWith("string-enum.ts"))
+      .filter((f) => /\bStringEnum\(/.test(readFileSync(f, "utf8")));
+    assert.deepEqual(offenders, []);
+  });
+});
 
 describe("package manifest", () => {
   it("every declared extension exists", () => {

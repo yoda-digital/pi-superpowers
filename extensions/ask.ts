@@ -14,7 +14,7 @@
  * Layout, keys and result text live in lib/ask-view.ts (tested without Pi).
  */
 
-import { StringEnum } from "@earendil-works/pi-ai";
+import { stringEnum } from "./string-enum.ts";
 import {
 	type ExtensionAPI,
 	type ExtensionContext,
@@ -69,7 +69,7 @@ const AskParams = Type.Object({
 });
 
 const AskOutput = Type.Object({
-	status: StringEnum(["answered", "dismissed"] as const),
+	status: stringEnum(["answered", "dismissed"] as const),
 	choices: Type.Array(Type.String()),
 	custom: Type.Optional(Type.String()),
 	note: Type.Optional(Type.String()),

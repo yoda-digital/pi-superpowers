@@ -9,7 +9,7 @@
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { StringEnum } from "@earendil-works/pi-ai";
+import { stringEnum } from "./string-enum.ts";
 import {
 	DEFAULT_MAX_BYTES,
 	DEFAULT_MAX_LINES,
@@ -27,9 +27,9 @@ import { MAX_QUERIES, runFetch, runSearch, runVerify, runWatch, type WebToolOutp
 const NAMESPACE = { name: "web", description: "Web search, page extraction and claim verification (Tavily)" };
 const READ_ONLY = { readOnlyHint: true, openWorldHint: true };
 
-const Depth = StringEnum(["basic", "advanced"] as const, { description: '"advanced" finds better sources and costs 2 credits instead of 1. Default "basic".' });
-const Topic = StringEnum(["general", "news", "finance"] as const, { description: 'Search category. Default "general".' });
-const Since = StringEnum(["day", "week", "month", "year"] as const, { description: "Only results from this recent period." });
+const Depth = stringEnum(["basic", "advanced"] as const, { description: '"advanced" finds better sources and costs 2 credits instead of 1. Default "basic".' });
+const Topic = stringEnum(["general", "news", "finance"] as const, { description: 'Search category. Default "general".' });
+const Since = stringEnum(["day", "week", "month", "year"] as const, { description: "Only results from this recent period." });
 const MaxResults = Type.Integer({ minimum: 1, maximum: 20, description: "Results per query, 1-20. Default 5." });
 const Domains = (what: string) => Type.Array(Type.String(), { description: `${what}, e.g. ["docs.python.org"].` });
 const SnippetChars = Type.Integer({ minimum: 0, description: "Snippet characters per result. Default 300; 0 hides snippets." });
