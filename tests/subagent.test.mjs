@@ -218,7 +218,27 @@ describe("childModelLabel", () => {
   });
 });
 
+const usage = (input, output, cost) => ({ input, output, cacheRead: 0, cacheWrite: 0, totalTokens: input + output, cost: { total: cost } });
+const assistantEnd = (over) => ({ type: "message_end", message: { role: "assistant", content: [], ...over } });
+
 describe("ChildEventCollector", () => {
+  it("keeps one usage record per assistant message, with its own provider and model", () => {
+    const c = new ChildEventCollector();
+    c.handle(assistantEnd({ provider: "a", model: "m1", usage: usage(10, 5, 0.01) }));
+    c.handle(assistantEnd({ provider: "b", model: "m2", usage: usage(20, 7, 0.02) }));
+    assert.deepEqual(c.usageRecords.map((r) => [r.provider, r.model, r.usage.input]), [["a", "m1", 10], ["b", "m2", 20]]);
+  });
+
+  it("records nothing for messages without provider, model or numeric usage", () => {
+    const c = new ChildEventCollector();
+    c.handle(assistantEnd({ model: "m", usage: usage(1, 1, 0) })); // no provider
+    c.handle(assistantEnd({ provider: "a", model: "m" })); // no usage
+    c.handle(assistantEnd({ provider: "a", model: "m", usage: { input: "x", output: 1 } }));
+    c.handle({ type: "message_end", message: { role: "toolResult", content: [] } });
+    assert.deepEqual(c.usageRecords, []);
+    assert.equal(c.usage.turns, 3); // existing aggregate unchanged
+  });
+
   it("records the session id, usage, model, stop reason and a trimmed display list", () => {
     const c = new ChildEventCollector();
     c.handle({ type: "session", id: "scout-1" });
@@ -438,6 +458,14 @@ describe("runChildProcess", () => {
     const { outcome } = await runFake("ignore-term", { timeoutMs: 300, killGraceMs: 300 });
     assert.equal(outcome.timedOut, true);
     assert.equal(outcome.exitSignal, "SIGKILL");
+  });
+
+  it("an aborted child still yields the usage of its completed turns", async () => {
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 400);
+    const { outcome, c } = await runFake("turn-then-hang", { signal: ac.signal });
+    assert.equal(outcome.aborted, true);
+    assert.equal(c.usageRecords.length, 1);
   });
 
   it("stops the child on abort", async () => {

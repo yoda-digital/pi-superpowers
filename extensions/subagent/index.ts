@@ -29,6 +29,7 @@ import {
 	type ThemeColor,
 	withFileMutationQueue,
 } from "@earendil-works/pi-coding-agent";
+import type { Usage } from "@earendil-works/pi-ai";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { CHILD_ENV } from "../lib/bootstrap.ts";
@@ -37,6 +38,7 @@ import {
 	buildChildTask,
 	ChildEventCollector,
 	type ChildUsage,
+	type ChildUsageRecord,
 	type DisplayItem,
 	emptyUsage,
 	newChildSessionId,
@@ -261,19 +263,6 @@ function totalUsage(results: SingleResult[]) {
 	return t;
 }
 
-/** Children's usage in Pi's shape, so it counts toward the session totals. */
-function toPiUsage(results: SingleResult[]) {
-	const t = totalUsage(results);
-	return {
-		input: t.input,
-		output: t.output,
-		cacheRead: t.cacheRead,
-		cacheWrite: t.cacheWrite,
-		totalTokens: t.input + t.output + t.cacheRead + t.cacheWrite,
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: t.cost },
-	};
-}
-
 async function mapWithConcurrencyLimit<TIn, TOut>(
 	items: TIn[],
 	concurrency: number,
@@ -334,6 +323,8 @@ interface DispatchContext {
 	promptMode: PromptMode;
 	settings: SubagentSettings;
 	signal?: AbortSignal;
+	/** Records a child's per-message usage on the parent session (pi.appendUsage). */
+	recordUsage(agentName: string, records: ChildUsageRecord[]): void;
 }
 
 interface ChildRequest {
@@ -457,6 +448,8 @@ async function runChild(dc: DispatchContext, req: ChildRequest, onUpdate?: OnRes
 		if (outcome.aborted) throw new Error("Subagent was aborted");
 		return result;
 	} finally {
+		// Whatever ended the run (success, failure, timeout, abort), the turns that completed were paid for.
+		dc.recordUsage(agent.name, collector.usageRecords);
 		runningChildren.delete(sessionId);
 		if (tmp) fs.rmSync(tmp.dir, { recursive: true, force: true });
 	}
@@ -597,6 +590,12 @@ export default function (pi: ExtensionAPI) {
 				promptMode: resolvePromptMode(process.env),
 				settings,
 				signal,
+				recordUsage: (agentName, records) => {
+					for (const r of records) {
+						// The collector only keeps records whose usage has numeric input and output.
+						pi.appendUsage({ kind: "subagent", provider: r.provider, model: r.model, usage: r.usage as unknown as Usage, note: agentName });
+					}
+				},
 			};
 			const discovery = discoverAgents(ctx.cwd, agentScope);
 			const agents = discovery.agents;
@@ -631,7 +630,6 @@ export default function (pi: ExtensionAPI) {
 					})),
 					...(isError && results.length === 0 ? { error: text } : {}),
 				},
-				...(results.length ? { usage: toPiUsage(results) } : {}),
 				...(isError ? { isError: true } : {}),
 			});
 			const availableList = () => agents.map((a) => `${a.name} (${agentOrigin(a)})`).join(", ") || "none";

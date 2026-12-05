@@ -201,8 +201,16 @@ function trimArgs(args: unknown): Record<string, unknown> {
  * Accumulates one child's JSON events. Messages are held in memory only for
  * computing the answer; what is stored in the parent session is `snapshot()`.
  */
+/** One assistant message's usage, with the provider and model that produced it. */
+export interface ChildUsageRecord {
+	provider: string;
+	model: string;
+	usage: Record<string, unknown>;
+}
+
 export class ChildEventCollector {
 	readonly messages: OutputMessage[] = [];
+	readonly usageRecords: ChildUsageRecord[] = [];
 	readonly usage: ChildUsage = emptyUsage();
 	items: DisplayItem[] = [];
 	sessionId?: string;
@@ -231,6 +239,14 @@ export class ChildEventCollector {
 			this.usage.cacheWrite += num(u.cacheWrite);
 			this.usage.cost += num((u.cost as Record<string, unknown> | undefined)?.total);
 			this.usage.contextTokens = num(u.totalTokens);
+		}
+		const isNum = (v: unknown) => typeof v === "number" && Number.isFinite(v);
+		if (
+			typeof msg.provider === "string" && msg.provider &&
+			typeof msg.model === "string" && msg.model &&
+			u && typeof u === "object" && isNum(u.input) && isNum(u.output)
+		) {
+			this.usageRecords.push({ provider: msg.provider, model: msg.model, usage: u });
 		}
 		this.model ??= childModelLabel({ provider: msg.provider, model: msg.model });
 		if (typeof msg.stopReason === "string") this.stopReason = msg.stopReason;
