@@ -12,7 +12,7 @@ Version 2.4.0 vendors Superpowers v7.0.2 (pinned in `UPSTREAM.json`). It require
 pi install git:github.com/yoda-digital/pi-superpowers
 ```
 
-Start Pi and run `/superpowers`. It checks the bootstrap, the skills, the tools, the subagent model tiers and the web key, and tells you how to fix anything that's off. Two things you'll probably want to set up once:
+Start Pi and run `/superpowers`. It checks the Pi version (1.8.0 or newer), the bootstrap, the skills, the tools, the subagent settings, model tiers and prompt mode, and the web key, and tells you how to fix anything that's off. Two things you'll probably want to set up once:
 
 - `/subagent-models` maps the `cheap`, `mid` and `top` tiers that the skills ask for to models you have. Until you do, every subagent runs on your session's model.
 - `/web-key` stores a [Tavily](https://app.tavily.com) key for the web tools.
@@ -246,9 +246,10 @@ Long results are cut to Pi's output limits, and the full text is saved to a temp
 ```bash
 npm run sync-upstream                    # re-sync the ref in UPSTREAM.json
 bash scripts/sync-upstream.sh v7.1.0     # move to another tag or commit
+npm run check-upstream                   # verify skills/ matches the pinned ref; writes nothing
 ```
 
-The script swaps `skills/` for upstream's tree at that ref, copies `references/*.md` into `skills/using-superpowers/references/`, and records the ref and commit in `UPSTREAM.json`. Nothing Pi-specific lives inside `skills/`, so a sync never needs a merge. After one, read upstream's release notes for anything new the skills expect from the harness, and map it in `references/pi-tools.md`.
+The script swaps `skills/` for upstream's tree at that ref, copies `references/*.md` into `skills/using-superpowers/references/`, and records the ref and commit in `UPSTREAM.json`. Nothing Pi-specific lives inside `skills/`, so a sync never needs a merge. After one, read upstream's release notes for anything new the skills expect from the harness, and map it in `references/pi-tools.md`. After editing anything in `references/`, run `npm run sync-upstream` so the copy in `skills/` follows; `npm run check-upstream` (also run in CI) exits 1 and names the differing paths when `skills/` and the pinned ref plus overlay disagree, including executable bits.
 
 ## Evals
 
@@ -300,6 +301,7 @@ CI (`.github/workflows/ci.yml`) runs both on every pull request, every push to `
 **Subagents misbehave:**
 
 - "could not start the child process": the tool runs Pi's own executable (Node plus Pi's script), and only falls back to `pi` on `PATH` as a last resort. The message gives the cause.
+- "subagent settings ignored": `subagents.json` is not valid JSON, so every field falls back to its default and `/subagent-models` refuses to rewrite the file until you fix or delete it. A field with a bad value (say `"byModel": { "x": "Lean" }`) is milder: `/superpowers` shows a `!` line naming it, results carry a one-line warning, that field uses its default, and everything else in the file still applies.
 - A tier is "not configured": map it with `/subagent-models` or in `subagents.json`.
 - "No subagent with id … to resume": the session was pruned or the id is wrong, so dispatch a fresh one. Resume also refuses when the child's agent no longer exists or its working directory is gone.
 - The child ignores its instructions: run `/superpowers` and check the subagent prompt mode line. Lean mode, from `promptMode` in `subagents.json` or from `PI_SUBAGENT_PROMPT_MODE=lean`, gives agents only a role line.
