@@ -222,10 +222,6 @@ function trimArgs(args: unknown): Record<string, unknown> {
 	return out;
 }
 
-/**
- * Accumulates one child's JSON events. Messages are held in memory only for
- * computing the answer; what is stored in the parent session is `snapshot()`.
- */
 /** One assistant message's usage, with the provider and model that produced it. */
 export interface ChildUsageRecord {
 	provider: string;
@@ -233,6 +229,10 @@ export interface ChildUsageRecord {
 	usage: Record<string, unknown>;
 }
 
+/**
+ * Accumulates one child's JSON events. Messages are held in memory only for
+ * computing the answer; what is stored in the parent session is `snapshot()`.
+ */
 export class ChildEventCollector {
 	readonly messages: OutputMessage[] = [];
 	readonly usageRecords: ChildUsageRecord[] = [];
