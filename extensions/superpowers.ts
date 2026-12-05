@@ -5,6 +5,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { BOOTSTRAP_SECTION, buildBootstrapContent, isSubagentChild } from "./lib/bootstrap.ts";
 import { buildDoctorReport } from "./lib/doctor.ts";
 import { loadSettings } from "./lib/subagent-config.ts";
+import { resolvePromptMode } from "./lib/subagent-child.ts";
 import { childSessionDir } from "./lib/subagent-run.ts";
 import { resolveTavilyKey, tavilyKeyFile } from "./lib/web/tavily.ts";
 
@@ -74,6 +75,7 @@ export default function superpowersPiExtension(pi: ExtensionAPI): void {
 				childSessions,
 				tavilyKey,
 				sessionModel: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
+				promptMode: { ...settings.promptMode, envLean: resolvePromptMode(process.env) === "lean" },
 			});
 			ctx.ui.notify(lines.join("\n"), problems > 0 ? "error" : "info");
 		},

@@ -44,6 +44,7 @@ import {
 	newChildSessionId,
 	type PromptMode,
 	resolvePromptMode,
+	resolvePromptPolicy,
 	shouldAppendSystemPrompt,
 } from "../lib/subagent-child.ts";
 import {
@@ -320,7 +321,6 @@ interface DispatchContext {
 	parentThinking?: string;
 	parentSessionId?: string;
 	projectTrusted: boolean;
-	promptMode: PromptMode;
 	settings: SubagentSettings;
 	signal?: AbortSignal;
 	/** Records a child's per-message usage on the parent session (pi.appendUsage). */
@@ -336,7 +336,7 @@ interface ChildRequest {
 	thinking?: string;
 	step?: number;
 	/** Reopen this child session instead of starting a new one. */
-	resume?: { id: string; dir: string; model?: string; thinking?: string };
+	resume?: { id: string; dir: string; model?: string; thinking?: string; promptMode?: PromptMode };
 }
 
 type OnResult = (partial: SingleResult) => void;
@@ -355,7 +355,15 @@ async function runChild(dc: DispatchContext, req: ChildRequest, onUpdate?: OnRes
 		parentModel: dc.parentModel,
 		parentThinking: dc.parentThinking,
 		tiers: dc.settings.tiers,
-		lean: dc.promptMode === "lean",
+		// Only the environment variable lets the child pick its own default model; subagents.json lean is prompt-only.
+		lean: resolvePromptMode(process.env) === "lean",
+	});
+	// A resumed child keeps the prompt mode it was first dispatched with.
+	const { mode: promptMode } = resolvePromptPolicy({
+		env: process.env,
+		promptMode: dc.settings.promptMode,
+		model: choice.model,
+		stored: req.resume?.promptMode,
 	});
 
 	if (dc.signal?.aborted) throw new Error("Subagent was aborted");
@@ -397,11 +405,11 @@ async function runChild(dc: DispatchContext, req: ChildRequest, onUpdate?: OnRes
 
 	let tmp: { dir: string; filePath: string } | null = null;
 	try {
-		if (shouldAppendSystemPrompt(agent, dc.promptMode)) tmp = await writePromptToTempFile(agent.name, agent.systemPrompt);
+		if (shouldAppendSystemPrompt(agent, promptMode)) tmp = await writePromptToTempFile(agent.name, agent.systemPrompt);
 		const args = buildChildArgs({
 			agent,
 			choice,
-			promptMode: dc.promptMode,
+			promptMode,
 			session: { dir: sessionDir, id: sessionId },
 			// The parent's trust covers its own project, not a directory elsewhere that the model named.
 			projectTrusted: dc.projectTrusted && isPathInside(cwd, dc.cwd),
@@ -415,6 +423,7 @@ async function runChild(dc: DispatchContext, req: ChildRequest, onUpdate?: OnRes
 				agent: agent.name,
 				model: choice.model,
 				thinking: choice.thinking,
+				promptMode,
 				cwd,
 				createdAt: new Date().toISOString(),
 				parentSessionId: dc.parentSessionId,
@@ -428,7 +437,7 @@ async function runChild(dc: DispatchContext, req: ChildRequest, onUpdate?: OnRes
 			args: invocation.args,
 			cwd,
 			env: { ...process.env, [CHILD_ENV]: "1" },
-			stdin: req.resume ? req.task : buildChildTask(agent, req.task, dc.promptMode),
+			stdin: req.resume ? req.task : buildChildTask(agent, req.task, promptMode),
 			signal: dc.signal,
 			timeoutMs: dc.settings.timeoutMinutes * 60_000,
 			onEvent: (event) => {
@@ -587,7 +596,6 @@ export default function (pi: ExtensionAPI) {
 				parentThinking: ctx.thinkingLevel,
 				parentSessionId: ctx.sessionManager.getSessionId(),
 				projectTrusted: ctx.isProjectTrusted(),
-				promptMode: resolvePromptMode(process.env),
 				settings,
 				signal,
 				recordUsage: (agentName, records) => {
@@ -693,7 +701,7 @@ export default function (pi: ExtensionAPI) {
 						cwd: found.meta.cwd,
 						model: params.model,
 						thinking: params.thinking,
-						resume: { id: found.meta.id, dir: found.dir, model: found.meta.model, thinking: found.meta.thinking },
+						resume: { id: found.meta.id, dir: found.dir, model: found.meta.model, thinking: found.meta.thinking, promptMode: found.meta.promptMode },
 					},
 					(partial) => onUpdate?.({ content: [{ type: "text", text: partial.output || "(running...)" }], details: makeDetails([partial]) }),
 				);

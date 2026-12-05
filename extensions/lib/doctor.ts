@@ -36,6 +36,8 @@ export interface DoctorInput {
 	childSessions: number;
 	tavilyKey: boolean;
 	sessionModel?: string;
+	/** Subagent prompt mode from subagents.json, and whether PI_SUBAGENT_PROMPT_MODE=lean overrides it. */
+	promptMode?: { default: "full" | "lean"; byModel: Record<string, "full" | "lean">; envLean: boolean };
 }
 
 const PACKAGE_TOOLS = ["subagent", "todo", "ask_user", "web_search", "web_fetch", "web_verify", "web_watch"] as const;
@@ -75,6 +77,20 @@ export function buildDoctorReport(input: DoctorInput): { lines: string[]; proble
 		.join(", ");
 	const anyTier = Object.keys(input.tiers).length > 0;
 	(anyTier ? ok : warn)(`subagent tiers: ${tierText}${anyTier ? "" : " — map them with /subagent-models"}`);
+	if (input.promptMode) {
+		const pm = input.promptMode;
+		if (pm.envLean) {
+			warn("subagent prompt mode: lean for every model (PI_SUBAGENT_PROMPT_MODE=lean overrides subagents.json)");
+		} else {
+			const exceptions = (["lean", "full"] as const)
+				.map((mode) => {
+					const models = Object.keys(pm.byModel).filter((m) => pm.byModel[m] === mode);
+					return models.length ? `; ${mode} for ${models.join(", ")}` : "";
+				})
+				.join("");
+			ok(`subagent prompt mode: ${pm.default}${exceptions}`);
+		}
+	}
 	ok(`${input.childSessions} resumable subagent session${input.childSessions === 1 ? "" : "s"} for this session`);
 
 	if (input.tavilyKey) ok("Tavily key configured (web tools ready)");

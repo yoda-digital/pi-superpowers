@@ -12,7 +12,8 @@
  *     {
  *       "tiers": { "cheap": "ollama/qwen3:8b", "mid": "ollama/qwen3:32b", "top": "ollama/qwen3:32b" },
  *       "concurrency": 2,
- *       "timeoutMinutes": 60
+ *       "timeoutMinutes": 60,
+ *       "promptMode": { "default": "full", "byModel": { "ollama/qwen3:8b": "lean" } }
  *     }
  *
  * An unset tier falls back to the parent session's model, so a single-model
@@ -27,6 +28,19 @@ export type Tier = (typeof TIERS)[number];
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
+/** "full": the agent's markdown body is appended to the child's system prompt; "lean": a one-line role prefix only. */
+export type PromptMode = "full" | "lean";
+
+export function isPromptMode(value: unknown): value is PromptMode {
+	return value === "full" || value === "lean";
+}
+
+export interface PromptModeSettings {
+	default: PromptMode;
+	/** Keyed by the resolved "provider/id", matched exactly. */
+	byModel: Record<string, PromptMode>;
+}
+
 export interface SubagentSettings {
 	tiers: Partial<Record<Tier, string>>;
 	/** Children running at once in parallel mode. */
@@ -37,6 +51,8 @@ export interface SubagentSettings {
 	timeoutMinutes: number;
 	/** Child sessions (kept for `resume`) older than this are deleted at session start. 0 keeps them. */
 	sessionRetentionDays: number;
+	/** Prompt mode per child model. */
+	promptMode: PromptModeSettings;
 }
 
 export const DEFAULT_SETTINGS: SubagentSettings = {
@@ -45,7 +61,39 @@ export const DEFAULT_SETTINGS: SubagentSettings = {
 	maxParallelTasks: 8,
 	timeoutMinutes: 60,
 	sessionRetentionDays: 14,
+	promptMode: { default: "full", byModel: {} },
 };
+
+function defaultSettings(): SubagentSettings {
+	return { ...DEFAULT_SETTINGS, tiers: {}, promptMode: { default: "full", byModel: {} } };
+}
+
+const PROMPT_MODE_VALUES = 'must be "full" or "lean"';
+
+function normalizePromptMode(raw: unknown, problems: string[]): PromptModeSettings {
+	const result: PromptModeSettings = { default: "full", byModel: {} };
+	if (raw === undefined) return result;
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+		problems.push('promptMode must be an object like { "default": "full", "byModel": { "provider/id": "lean" } }');
+		return result;
+	}
+	const obj = raw as Record<string, unknown>;
+	if (obj.default !== undefined) {
+		if (isPromptMode(obj.default)) result.default = obj.default;
+		else problems.push(`promptMode.default ${PROMPT_MODE_VALUES}`);
+	}
+	if (obj.byModel !== undefined) {
+		if (!obj.byModel || typeof obj.byModel !== "object" || Array.isArray(obj.byModel)) {
+			problems.push('promptMode.byModel must be an object mapping "provider/id" to "full" or "lean"');
+		} else {
+			for (const [model, mode] of Object.entries(obj.byModel as Record<string, unknown>)) {
+				if (isPromptMode(mode)) result.byModel[model] = mode;
+				else problems.push(`promptMode.byModel[${JSON.stringify(model)}] ${PROMPT_MODE_VALUES}`);
+			}
+		}
+	}
+	return result;
+}
 
 function positiveInt(value: unknown, fallback: number, { allowZero = false } = {}): number {
 	if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
@@ -53,8 +101,11 @@ function positiveInt(value: unknown, fallback: number, { allowZero = false } = {
 	return n > 0 || (allowZero && n === 0) ? n : fallback;
 }
 
-/** Validate a parsed settings object; unknown or malformed fields fall back to defaults. */
-export function normalizeSettings(raw: unknown): SubagentSettings {
+/**
+ * Validate a parsed settings object; unknown or malformed fields fall back to defaults.
+ * Invalid promptMode parts are also reported through `problems`, one message each.
+ */
+export function normalizeSettings(raw: unknown, problems: string[] = []): SubagentSettings {
 	const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
 	const tiers: Partial<Record<Tier, string>> = {};
 	const rawTiers = obj.tiers && typeof obj.tiers === "object" ? (obj.tiers as Record<string, unknown>) : {};
@@ -70,6 +121,7 @@ export function normalizeSettings(raw: unknown): SubagentSettings {
 		sessionRetentionDays: positiveInt(obj.sessionRetentionDays, DEFAULT_SETTINGS.sessionRetentionDays, {
 			allowZero: true,
 		}),
+		promptMode: normalizePromptMode(obj.promptMode, problems),
 	};
 }
 
@@ -82,16 +134,20 @@ export function loadSettings(filePath: string): { settings: SubagentSettings; er
 	try {
 		text = readFileSync(filePath, "utf8");
 	} catch {
-		return { settings: { ...DEFAULT_SETTINGS, tiers: {} } };
+		return { settings: defaultSettings() };
 	}
+	let parsed: unknown;
 	try {
-		return { settings: normalizeSettings(JSON.parse(text)) };
+		parsed = JSON.parse(text);
 	} catch (err) {
 		return {
-			settings: { ...DEFAULT_SETTINGS, tiers: {} },
+			settings: defaultSettings(),
 			error: `${filePath}: ${err instanceof Error ? err.message : String(err)}`,
 		};
 	}
+	const problems: string[] = [];
+	const settings = normalizeSettings(parsed, problems);
+	return problems.length ? { settings, error: `${filePath}: ${problems.join("; ")}` } : { settings };
 }
 
 export function isTier(value: string): value is Tier {
@@ -124,7 +180,10 @@ export interface ModelRequest {
 	parentModel?: string;
 	parentThinking?: string;
 	tiers: Partial<Record<Tier, string>>;
-	/** Lean prompt mode: without an explicit choice, the child resolves its own model. */
+	/**
+	 * PI_SUBAGENT_PROMPT_MODE=lean only: without an explicit choice, the child resolves its own model.
+	 * A lean mode chosen in subagents.json is prompt-only and must not set this.
+	 */
 	lean?: boolean;
 }
 

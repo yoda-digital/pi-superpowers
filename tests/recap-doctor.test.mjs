@@ -80,6 +80,17 @@ describe("buildDoctorReport", () => {
     sessionModel: "ollama/qwen",
   };
 
+  it("reports the subagent prompt mode after the tiers line", () => {
+    const base = healthy;
+    const report = (input) => buildDoctorReport(input).lines;
+    const has = (lines, line) => assert.ok(lines.includes(line), `${line}\n---\n${lines.join("\n")}`);
+    has(report({ ...base, promptMode: { default: "full", byModel: {}, envLean: false } }), "✓ subagent prompt mode: full");
+    has(report({ ...base, promptMode: { default: "full", byModel: { "ollama/q": "lean" }, envLean: false } }), "✓ subagent prompt mode: full; lean for ollama/q");
+    has(report({ ...base, promptMode: { default: "full", byModel: {}, envLean: true } }), "! subagent prompt mode: lean for every model (PI_SUBAGENT_PROMPT_MODE=lean overrides subagents.json)");
+    const lines = report({ ...base, promptMode: { default: "full", byModel: {}, envLean: false } });
+    assert.ok(lines.findIndex((l) => l.includes("subagent prompt mode")) === lines.findIndex((l) => l.includes("subagent tiers")) + 1);
+  });
+
   it("reports a healthy install with no problems", () => {
     const { lines, problems } = buildDoctorReport(healthy);
     assert.equal(problems, 0);

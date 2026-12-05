@@ -27,6 +27,7 @@ import {
   isValidChildSessionId,
   newChildSessionId,
   resolvePromptMode,
+  resolvePromptPolicy,
   shouldAppendSystemPrompt,
 } from "../extensions/lib/subagent-child.ts";
 import {
@@ -309,13 +310,53 @@ describe("settings", () => {
     assert.deepEqual(loadSettings(join(scratch, "missing.json")), { settings: DEFAULT_SETTINGS });
   });
 
+  it("promptMode: defaults to full, keeps valid entries, reports each invalid part", () => {
+    assert.deepEqual(normalizeSettings({}).promptMode, { default: "full", byModel: {} });
+    assert.deepEqual(
+      normalizeSettings({ promptMode: { default: "lean", byModel: { "ollama/q": "lean", "x/y": "full" } } }).promptMode,
+      { default: "lean", byModel: { "ollama/q": "lean", "x/y": "full" } });
+    for (const bad of ["lean", ["lean"], null, 7, { default: "LEAN" }, { default: "brief" }, { byModel: ["a"] }, { byModel: { "a/b": "fast" } }]) {
+      const problems = [];
+      assert.deepEqual(normalizeSettings({ promptMode: bad }, problems).promptMode, { default: "full", byModel: {} });
+      assert.ok(problems.length >= 1, JSON.stringify(bad));
+    }
+    // one bad entry does not discard the good ones
+    const p = [];
+    assert.deepEqual(normalizeSettings({ promptMode: { byModel: { "a/b": "lean", "c/d": "nope" } } }, p).promptMode.byModel, { "a/b": "lean" });
+    assert.match(p[0], /c\/d/);
+    // loadSettings surfaces it
+    const file = join(scratch, "prompt-mode.json");
+    writeFileSync(file, JSON.stringify({ promptMode: { default: "brief" } }));
+    assert.match(loadSettings(file).error, /promptMode\.default/);
+  });
+
   it("the tier names are cheap, mid, top", () => {
     assert.deepEqual([...TIERS], ["cheap", "mid", "top"]);
   });
 });
 
+describe("resolvePromptPolicy", () => {
+  it("stored > env > byModel (exact) > default", () => {
+    const pm = { default: "full", byModel: { "ollama/q": "lean" } };
+    assert.deepEqual(resolvePromptPolicy({ env: {}, promptMode: pm }), { mode: "full", source: "default" });
+    assert.deepEqual(resolvePromptPolicy({ env: {}, promptMode: pm, model: "ollama/q" }), { mode: "lean", source: "model" });
+    assert.deepEqual(resolvePromptPolicy({ env: {}, promptMode: pm, model: "Ollama/Q" }), { mode: "full", source: "default" }); // exact match
+    assert.deepEqual(resolvePromptPolicy({ env: { PI_SUBAGENT_PROMPT_MODE: "lean" }, promptMode: pm, model: "x/y" }), { mode: "lean", source: "env" });
+    assert.deepEqual(resolvePromptPolicy({ env: {}, promptMode: { default: "lean", byModel: { "x/y": "full" } }, model: "x/y" }), { mode: "full", source: "model" });
+    // resume: stored mode wins over env and over a changed byModel entry
+    assert.deepEqual(resolvePromptPolicy({ env: { PI_SUBAGENT_PROMPT_MODE: "lean" }, promptMode: pm, model: "x/y", stored: "full" }), { mode: "full", source: "resume" });
+    assert.deepEqual(resolvePromptPolicy({ env: {}, promptMode: pm, model: "ollama/q", stored: "full" }), { mode: "full", source: "resume" });
+    // resume of a pre-change session (nothing stored) resolves afresh
+    assert.deepEqual(resolvePromptPolicy({ env: {}, promptMode: pm, model: "ollama/q", stored: undefined }), { mode: "lean", source: "model" });
+  });
+});
+
 describe("resolveModelChoice", () => {
   const parent = { parentModel: "ollama/big", parentThinking: "medium", tiers: { cheap: "ollama/small", top: "ollama/best" } };
+
+  it("config-driven lean is prompt-only: without lean the parent model is inherited", () => {
+    assert.deepEqual(resolveModelChoice({ parentModel: "ollama/q", tiers: {} }), { model: "ollama/q", thinking: undefined, source: "parent" });
+  });
 
   it("inherits the parent model and its thinking level by default", () => {
     assert.deepEqual(resolveModelChoice(parent), { model: "ollama/big", thinking: "medium", source: "parent" });
@@ -501,6 +542,14 @@ describe("child session store", () => {
     assert.equal(found.meta.agent, "reviewer");
     assert.equal(findChildSession(root, mine, "nope-1"), null);
     assert.equal(findChildSession(root, mine, "../parent-b/impl-2"), null, "ids cannot traverse directories");
+  });
+
+  it("stores the prompt mode chosen at first dispatch; older metas have none", () => {
+    const dir = childSessionDir(root, "parent-pm");
+    writeChildMeta(dir, { id: "pm-1", agent: "implementer", cwd: "/w", createdAt: "t", promptMode: "lean" });
+    writeChildMeta(dir, { id: "pm-2", agent: "implementer", cwd: "/w", createdAt: "t" });
+    assert.equal(findChildSession(root, dir, "pm-1").meta.promptMode, "lean");
+    assert.equal(findChildSession(root, dir, "pm-2").meta.promptMode, undefined);
   });
 
   it("locates the child's transcript file", () => {

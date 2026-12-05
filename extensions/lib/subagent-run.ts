@@ -10,6 +10,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { isValidChildSessionId } from "./subagent-child.ts";
+import type { PromptMode } from "./subagent-config.ts";
 
 export interface ChildRunOptions {
 	command: string;
@@ -160,6 +161,8 @@ export interface ChildSessionMeta {
 	agent: string;
 	model?: string;
 	thinking?: string;
+	/** Prompt mode chosen at first dispatch and reused on resume. Absent for sessions created before it was stored. */
+	promptMode?: PromptMode;
 	cwd: string;
 	createdAt: string;
 	parentSessionId?: string;
