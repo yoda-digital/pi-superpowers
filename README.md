@@ -4,7 +4,7 @@
 
 Superpowers is a set of skills that makes a coding agent work like a careful engineer: brainstorm before building, write a plan, test first, debug from the root cause, get reviewed, verify before claiming it's done. Upstream ships a small Pi extension that loads the skills. That's enough to read them, but not enough to run the workflows at full strength. The skills expect subagents they can resume, a model choice per dispatch, a todo list, and a bootstrap that stays put for the whole session. This package provides all of that natively in Pi, and it's tuned to work on local models as well as hosted ones.
 
-Version 2.3.0 vendors Superpowers v7.0.0 (pinned in `UPSTREAM.json`).
+Version 2.3.0 vendors Superpowers v7.0.2 (pinned in `UPSTREAM.json`).
 
 ## Quick start
 
@@ -49,7 +49,7 @@ Agent definitions live in `agents/` and update with the package. None of them pi
 
 ### Skills
 
-All 15 Superpowers v7.0.0 skills, unmodified: using-superpowers (always loaded through the bootstrap), brainstorming, writing-plans, executing-plans, subagent-driven-development, dispatching-parallel-agents, test-driven-development, systematic-debugging, requesting-code-review, receiving-code-review, finishing-a-development-branch, using-git-worktrees, verification-before-completion, diagnosing-superpowers and writing-skills.
+All 15 Superpowers v7.0.2 skills, unmodified: using-superpowers (always loaded through the bootstrap), brainstorming, writing-plans, executing-plans, subagent-driven-development, dispatching-parallel-agents, test-driven-development, systematic-debugging, requesting-code-review, receiving-code-review, finishing-a-development-branch, using-git-worktrees, verification-before-completion, diagnosing-superpowers and writing-skills.
 
 ### References
 

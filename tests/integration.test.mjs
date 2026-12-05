@@ -90,7 +90,7 @@ describe("package manifest", () => {
 });
 
 describe("skills", () => {
-  it("ships the 15 Superpowers skills of upstream v7", () => {
+  it("ships the 15 Superpowers skills of upstream v7.0.2", () => {
     assert.deepEqual(shippedSkills, [
       "brainstorming",
       "diagnosing-superpowers",
@@ -121,9 +121,25 @@ describe("skills", () => {
 
   it("UPSTREAM.json pins the vendored upstream commit", () => {
     const up = JSON.parse(read("UPSTREAM.json"));
+    assert.equal(up.ref, "v7.0.2");
     assert.equal(up.repo, "obra/superpowers");
     assert.match(up.ref, /\S/);
     assert.match(up.commit, /^[0-9a-f]{40}$/);
+  });
+
+  it("vendors the 7.0.2 skill layout", () => {
+    for (const f of [
+      "skills/subagent-driven-development/references/fix-loop.md",
+      "skills/subagent-driven-development/scripts/sdd-repo",
+      "skills/writing-skills/references/bulletproofing.md",
+    ]) assert.ok(existsSync(join(projectRoot, f)), f);
+    for (const f of [
+      "skills/systematic-debugging/test-pressure-1.md",
+      "skills/systematic-debugging/CREATION-LOG.md",
+      "skills/writing-skills/persuasion-principles.md",
+    ]) assert.ok(!existsSync(join(projectRoot, f)), f);
+    // helper scripts keep their executable bit
+    assert.ok(statSync(join(projectRoot, "skills/subagent-driven-development/scripts/task-brief")).mode & 0o100);
   });
 
   it("the Pi overlay in using-superpowers/references matches references/ (run scripts/sync-upstream.sh)", () => {
@@ -206,6 +222,10 @@ describe("references/pi-tools.md", () => {
     const named = new Set([...piTools.matchAll(/`(subagent|todo|ask_user|web_\w+)`/g)].map((m) => m[1]));
     for (const t of named) assert.ok(registeredTools.includes(t) || builtins.includes(t), t);
     for (const t of registeredTools) assert.ok(named.has(t), `pi-tools.md does not mention ${t}`);
+  });
+
+  it("covers 7.0.2's helper script conventions", () => {
+    assert.match(piTools, /-C <dir>/);
   });
 
   it("maps the general-purpose template to a shipped agent", () => {

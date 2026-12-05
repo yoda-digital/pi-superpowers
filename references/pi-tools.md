@@ -8,7 +8,9 @@ Pi's built-in tools are lowercase. `read`, `write`, `edit` and `bash` are on by 
 
 ## Skills
 
-Pi lists every skill (name, description, location) in your system prompt but has no `Skill` tool. To use a skill, `read` its `SKILL.md`; paths inside a skill are relative to its directory. A human can also run `/skill:name`. Bundled scripts run through their interpreter: `bash <skill-dir>/scripts/foo`.
+Pi lists every skill (name, description, location) in your system prompt but has no `Skill` tool. To use a skill, `read` its `SKILL.md`; paths inside a skill are relative to its directory. A human can also run `/skill:name`. A skill's `references/` files are read on demand with `read`, relative to the skill directory.
+
+Run a skill's bundled scripts by absolute path from the working tree, `bash <skill-dir>/scripts/<name>`. They act on the repository of the current directory; pass `-C <dir>` to act on another repository or worktree. Never `cd` into the skill directory: the scripts would then act on the skill's own files.
 
 ## Subagents
 
@@ -17,7 +19,7 @@ The `subagent` tool runs each dispatch as a separate `pi` process with a fresh c
 | Action skills request | Pi tool |
 |---|---|
 | `Subagent (general-purpose):` template | `subagent` with `agent: "general-purpose"`, the template's prompt as `task`, its model as `model` |
-| Model by capability: cheap/fast, standard/mid-tier, most capable | `model: "cheap"`, `"mid"` or `"top"` (tiers the user maps with `/subagent-models`; an unmapped tier uses the session's model and the result says so) |
+| Model by capability: cheap(est)/fast, standard/mid-tier, most capable | `model: "cheap"`, `"mid"` or `"top"` (tiers the user maps with `/subagent-models`; an unmapped tier uses the session's model and the result says so). Always pass `model` on a dispatch; an omitted one inherits the session's model |
 | A specific model or reasoning effort | `model: "provider/id"`, `thinking: "low"`…`"max"` |
 | Send a live subagent more work (fix-loop rounds, answers to its questions) | `subagent` with `resume: "<id>"` and the message as `task`. Every result ends with the subagent's id; record it |
 | Several independent dispatches | `subagent` with `tasks: [...]`; never parallel implementers on one tree |
