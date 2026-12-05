@@ -43,7 +43,7 @@ export default function superpowersPiExtension(pi: ExtensionAPI): void {
 		description: "Show the Superpowers integration status: bootstrap, skills, tools, subagent tiers, web key",
 		handler: async (_args, ctx) => {
 			// Imported here, not at the top: the module must load without Pi so the tests run the real extension.
-			const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
+			const { getAgentDir, VERSION } = await import("@earendil-works/pi-coding-agent");
 			const agentDir = getAgentDir();
 			const { settings, error } = loadSettings(join(agentDir, "superpowers", "subagents.json"));
 			const childDir = childSessionDir(join(agentDir, "superpowers", "subagent-sessions"), ctx.sessionManager.getSessionId());
@@ -61,6 +61,7 @@ export default function superpowersPiExtension(pi: ExtensionAPI): void {
 			}
 			const upstream = readJson(join(packageRoot, "UPSTREAM.json"));
 			const { lines, problems } = buildDoctorReport({
+				piVersion: VERSION,
 				packageVersion: readJson(join(packageRoot, "package.json"))?.version as string | undefined,
 				upstream: upstream as { ref?: string; commit?: string } | undefined,
 				bootstrap: buildBootstrapContent(bootstrapSkillPath, piToolsReferencePath),

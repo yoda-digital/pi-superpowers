@@ -6,7 +6,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
-import { buildDoctorReport } from "../extensions/lib/doctor.ts";
+import { buildDoctorReport, compareVersions } from "../extensions/lib/doctor.ts";
 import { buildSubagentRecap, collectResumableChildren } from "../extensions/lib/subagent-run.ts";
 import { buildTodoRecap } from "../extensions/lib/todo-state.ts";
 
@@ -103,5 +103,32 @@ describe("buildDoctorReport", () => {
     assert.ok(lines.some((l) => l.startsWith("! tools not active: subagent")));
     assert.ok(lines.some((l) => l.includes("/subagent-models")));
     assert.ok(lines.some((l) => l.includes("/web-key")));
+  });
+
+  it("reports the Pi version, and fails when it is older than required", () => {
+    const ok = buildDoctorReport({ ...healthy, piVersion: "1.8.0" });
+    assert.equal(ok.lines[1], "✓ Pi 1.8.0");
+    assert.equal(ok.problems, 0);
+    const old = buildDoctorReport({ ...healthy, piVersion: "1.1.0" });
+    assert.equal(old.lines[1], "✗ Pi 1.1.0 is older than the required 1.8.0 — update Pi (pi update)");
+    assert.equal(old.problems, 1);
+  });
+
+  it("warns, without failing, when the Pi version is unknown", () => {
+    for (const v of [undefined, "", "garbage"]) {
+      const r = buildDoctorReport({ ...healthy, piVersion: v });
+      assert.ok(r.lines[1].startsWith("! Pi version unknown"));
+      assert.equal(r.problems, 0);
+    }
+  });
+});
+
+describe("compareVersions", () => {
+  it("compares the numeric major.minor.patch prefix and ignores suffixes", () => {
+    assert.ok(compareVersions("1.10.0", "1.8.0") > 0);
+    assert.ok(compareVersions("1.1.0", "1.8.0") < 0);
+    assert.equal(compareVersions("1.8.0", "1.8.0"), 0);
+    assert.equal(compareVersions("1.8.0-beta.1", "1.8.0"), 0);
+    assert.ok(compareVersions("2.0.0", "1.8.0") > 0);
   });
 });

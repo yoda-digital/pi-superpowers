@@ -5,8 +5,26 @@
  * No runtime imports from Pi, so the tests exercise this exact code.
  */
 
+/** The oldest Pi this package supports. */
+export const MIN_PI_VERSION = "1.8.0";
+
+function parseVersion(v: string): number[] {
+	const m = /^(\d+)\.(\d+)\.(\d+)/.exec(v.trim());
+	return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [0, 0, 0];
+}
+
+/** Negative, 0 or positive. Compares the numeric major.minor.patch prefix; any -suffix is ignored. */
+export function compareVersions(a: string, b: string): number {
+	const pa = parseVersion(a);
+	const pb = parseVersion(b);
+	for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i] - pb[i];
+	return 0;
+}
+
 export interface DoctorInput {
 	packageVersion?: string;
+	/** The running Pi's version (VERSION from pi-coding-agent). */
+	piVersion?: string;
 	upstream?: { ref?: string; commit?: string };
 	/** Bootstrap section text, or null when using-superpowers cannot be read. */
 	bootstrap: string | null;
@@ -35,6 +53,10 @@ export function buildDoctorReport(input: DoctorInput): { lines: string[]; proble
 
 	const up = input.upstream?.ref ? ` (Superpowers ${input.upstream.ref}${input.upstream.commit ? ` @ ${input.upstream.commit.slice(0, 7)}` : ""})` : "";
 	lines.push(`pi-superpowers ${input.packageVersion ?? "?"}${up}`);
+
+	if (!input.piVersion || !/^\d+\.\d+\.\d+/.test(input.piVersion.trim())) warn(`Pi version unknown (this package needs Pi ${MIN_PI_VERSION} or newer)`);
+	else if (compareVersions(input.piVersion, MIN_PI_VERSION) < 0) fail(`Pi ${input.piVersion} is older than the required ${MIN_PI_VERSION} — update Pi (pi update)`);
+	else ok(`Pi ${input.piVersion}`);
 
 	if (input.bootstrap) ok(`bootstrap in the system prompt (${Math.round(input.bootstrap.length / 1000)}k chars, every run)`);
 	else fail("bootstrap missing: skills/using-superpowers/SKILL.md cannot be read — reinstall the package");
