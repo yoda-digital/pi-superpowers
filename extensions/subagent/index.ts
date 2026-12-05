@@ -66,6 +66,7 @@ import {
 	isDirectory,
 	isPathInside,
 	pruneChildSessions,
+	settleChildRun,
 	touchDir,
 	runChildProcess,
 	writeChildMeta,
@@ -406,7 +407,7 @@ async function runChild(dc: DispatchContext, req: ChildRequest, onUpdate?: OnRes
 	runningChildren.add(sessionId);
 
 	let tmp: { dir: string; filePath: string } | null = null;
-	try {
+	return settleChildRun(async () => {
 		if (shouldAppendSystemPrompt(agent, promptMode)) tmp = await writePromptToTempFile(agent.name, agent.systemPrompt);
 		const args = buildChildArgs({
 			agent,
@@ -458,12 +459,14 @@ async function runChild(dc: DispatchContext, req: ChildRequest, onUpdate?: OnRes
 		result.sessionFile = findChildSessionFile(sessionDir, sessionId);
 		if (outcome.aborted) throw new Error("Subagent was aborted");
 		return result;
-	} finally {
+	}, {
+		cleanup: () => {
+			runningChildren.delete(sessionId);
+			if (tmp) fs.rmSync(tmp.dir, { recursive: true, force: true });
+		},
 		// Whatever ended the run (success, failure, timeout, abort), the turns that completed were paid for.
-		dc.recordUsage(agent.name, collector.usageRecords);
-		runningChildren.delete(sessionId);
-		if (tmp) fs.rmSync(tmp.dir, { recursive: true, force: true });
-	}
+		recordUsage: () => dc.recordUsage(agent.name, collector.usageRecords),
+	});
 }
 
 // ---------------------------------------------------------------------------

@@ -46,6 +46,7 @@ import {
   isDirectory,
   isPathInside,
   pruneChildSessions,
+  settleChildRun,
   touchDir,
   runChildProcess,
   writeChildMeta,
@@ -430,6 +431,41 @@ describe("resolveModelChoice", () => {
 // ---------------------------------------------------------------------------
 // Runner, against a fake `pi`
 // ---------------------------------------------------------------------------
+
+describe("settleChildRun", () => {
+  const harness = (recordUsage) => {
+    const calls = { cleanup: 0, record: 0 };
+    const opts = {
+      cleanup: () => calls.cleanup++,
+      recordUsage: () => {
+        calls.record++;
+        recordUsage();
+      },
+    };
+    return { calls, opts };
+  };
+  const stale = () => {
+    throw new Error("stale extension context");
+  };
+
+  it("returns the run's result and cleans up when recordUsage throws", async () => {
+    const { calls, opts } = harness(stale);
+    assert.equal(await settleChildRun(async () => "done", opts), "done");
+    assert.deepEqual(calls, { cleanup: 1, record: 1 });
+  });
+
+  it("propagates the run's own error, not recordUsage's", async () => {
+    const { calls, opts } = harness(stale);
+    await assert.rejects(settleChildRun(async () => { throw new Error("Subagent was aborted"); }, opts), /aborted/);
+    assert.deepEqual(calls, { cleanup: 1, record: 1 });
+  });
+
+  it("cleans up before recording usage", async () => {
+    const order = [];
+    await settleChildRun(async () => 1, { cleanup: () => order.push("cleanup"), recordUsage: () => order.push("record") });
+    assert.deepEqual(order, ["cleanup", "record"]);
+  });
+});
 
 function runFake(mode, over = {}) {
   const events = [];
