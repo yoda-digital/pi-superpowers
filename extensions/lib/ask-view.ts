@@ -296,12 +296,19 @@ export function renderAsk(
 
 /**
  * One line for the transcript chip: the first non-empty line, capped, and how
- * many lines were left out. The model always gets the full text.
+ * many lines were left out. The model always gets the full text. `truncate`
+ * caps by terminal width (Pi's truncateToWidth); without it the cap counts
+ * code points, so a surrogate pair is never split.
  */
-export function previewText(text: string, maxChars = 80): { line: string; moreLines: number } {
+export function previewText(
+	text: string,
+	maxChars = 80,
+	truncate?: (text: string, width: number) => string,
+): { line: string; moreLines: number } {
 	const lines = text.split("\n");
 	const first = lines.find((l) => l.trim()) ?? "";
-	const line = first.length > maxChars ? `${first.slice(0, maxChars - 1)}…` : first;
+	const points = [...first];
+	const line = truncate ? truncate(first, maxChars) : points.length > maxChars ? `${points.slice(0, maxChars - 1).join("")}…` : first;
 	return { line, moreLines: Math.max(0, lines.filter((l) => l.trim()).length - 1) };
 }
 
@@ -313,16 +320,35 @@ export function normalizeAskParams(params: {
 	recommended?: number;
 	multiple?: boolean;
 }): AskSpec {
-	const options = params.options
-		.slice(0, MAX_OPTIONS)
-		.map((o) => (typeof o === "string" ? { label: o } : { label: o.label, ...(o.description ? { description: o.description } : {}) }))
-		.filter((o) => o.label.trim().length > 0);
-	const rec = params.recommended !== undefined ? params.recommended - 1 : undefined;
+	// Labels are one line on the card: collapse newlines, tabs and runs of spaces.
+	// Empty labels go first, then the cap, and `recommended` follows the option
+	// the model numbered (its original index), not its position after filtering.
+	const kept = params.options
+		.map((o, source) => {
+			const raw = typeof o === "string" ? { label: o } : { label: o.label, ...(o.description ? { description: o.description } : {}) };
+			return { option: { ...raw, label: raw.label.replace(/\s+/g, " ").trim() }, source };
+		})
+		.filter((k) => k.option.label.length > 0)
+		.slice(0, MAX_OPTIONS);
+	const options = kept.map((k) => k.option);
+	const rec = params.recommended !== undefined ? kept.findIndex((k) => k.source === params.recommended! - 1) : -1;
 	return {
 		question: params.question,
 		...(params.context?.trim() ? { context: params.context.trim() } : {}),
 		options,
-		...(rec !== undefined && rec >= 0 && rec < options.length ? { recommended: rec } : {}),
+		...(rec >= 0 ? { recommended: rec } : {}),
 		multiple: params.multiple === true,
 	};
+}
+
+/**
+ * Answers that need no card: too few options, no UI, or a signal that is
+ * already aborted (its "abort" event will never fire, so the card would wait
+ * for the user). `override` is an error text for the model.
+ */
+export function precheckAsk(spec: AskSpec, env: { hasUI: boolean; aborted: boolean }): { outcome: AskOutcome; override?: string } | undefined {
+	if (spec.options.length < 2) return { outcome: { kind: "dismissed" }, override: "ask_user needs at least two non-empty options." };
+	if (env.aborted) return { outcome: { kind: "dismissed" } };
+	if (!env.hasUI) return { outcome: { kind: "dismissed" }, override: "No interactive user is attached. Ask the question in your reply instead." };
+	return undefined;
 }

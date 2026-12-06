@@ -13,6 +13,7 @@ import {
   initialAskState,
   keyHints,
   normalizeAskParams,
+  precheckAsk,
   previewText,
   reduceAsk,
   renderAsk,
@@ -83,6 +84,30 @@ describe("normalizeAskParams", () => {
     assert.equal(spec({ recommended: 7 }).recommended, undefined);
     assert.equal(spec({ options: ["a", " ", "b"] }).options.length, 2);
     assert.equal(spec({ options: Array.from({ length: 12 }, (_, i) => `o${i}`) }).options.length, MAX_OPTIONS);
+  });
+
+  it("keeps recommended on the option the model numbered, even when empty labels are dropped", () => {
+    const s = normalizeAskParams({ question: "q", options: ["", "A", "B", "C"], recommended: 3 });
+    assert.equal(s.options[s.recommended].label, "B");
+  });
+
+  it("drops the recommendation when the recommended option itself was empty", () => {
+    const s = normalizeAskParams({ question: "q", options: ["A", "  ", "B"], recommended: 2 });
+    assert.equal(s.recommended, undefined);
+    assert.equal(s.options.length, 2);
+  });
+
+  it("drops empty labels before capping, so a valid last option is kept", () => {
+    const opts = ["", ...Array.from({ length: MAX_OPTIONS }, (_, i) => `o${i + 1}`)];
+    const s = normalizeAskParams({ question: "q", options: opts, recommended: MAX_OPTIONS + 1 });
+    assert.equal(s.options.length, MAX_OPTIONS);
+    assert.equal(s.options[MAX_OPTIONS - 1].label, `o${MAX_OPTIONS}`);
+    assert.equal(s.recommended, MAX_OPTIONS - 1);
+  });
+
+  it("collapses newlines, tabs and runs of spaces in labels to one space", () => {
+    const s = normalizeAskParams({ question: "q", options: ["line1\nline2", { label: "a\t\tb  c" }] });
+    assert.deepEqual(s.options.map((o) => o.label), ["line1 line2", "a b c"]);
   });
 });
 
@@ -277,9 +302,37 @@ describe("previewText", () => {
     assert.deepEqual(previewText("only"), { line: "only", moreLines: 0 });
   });
 
+  it("never splits a surrogate pair when capping", () => {
+    const p = previewText("a".repeat(78) + "😀😀😀", 80);
+    assert.equal(/[\ud800-\udbff](?![\udc00-\udfff])/.test(p.line), false, "no lone high surrogate");
+    assert.equal([...p.line].length, 80);
+    assert.ok(p.line.endsWith("…"));
+  });
+
+  it("uses the width-aware truncate it is given", () => {
+    const p = previewText("界".repeat(60), 80, (s, w) => `[${w}]${s.length}`);
+    assert.equal(p.line, "[80]60");
+  });
+
   it("caps a long line", () => {
     const p = previewText("x".repeat(200), 80);
     assert.equal(p.line.length, 80);
     assert.ok(p.line.endsWith("…"));
+  });
+});
+
+describe("precheckAsk", () => {
+  const ok = { hasUI: true, aborted: false };
+  it("answers with an error when there are fewer than two options, or no UI", () => {
+    assert.match(precheckAsk(spec({ options: ["a"] }), ok).override, /at least two/);
+    assert.match(precheckAsk(spec(), { hasUI: false, aborted: false }).override, /No interactive user/);
+  });
+
+  it("dismisses without showing anything when the signal is already aborted", () => {
+    assert.deepEqual(precheckAsk(spec(), { hasUI: true, aborted: true }), { outcome: { kind: "dismissed" } });
+  });
+
+  it("lets a valid question through", () => {
+    assert.equal(precheckAsk(spec(), ok), undefined);
   });
 });
