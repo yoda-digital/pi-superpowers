@@ -67,6 +67,7 @@ describe("typecheck.sh Pi version floor", () => {
     // A stub tsc, so this checks only the floor and never type-checks or downloads.
     const bin = mkdtempSync(join(tmpdir(), "sp-fake-tsc-"));
     writeFileSync(join(bin, "tsc"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    try {
     for (const v of ["1.8.0", "1.10.0", "2.0.0"]) {
       const dir = fakePi(v);
       try {
@@ -77,6 +78,8 @@ describe("typecheck.sh Pi version floor", () => {
         rmSync(dir, { recursive: true, force: true });
       }
     }
-    rmSync(bin, { recursive: true, force: true });
+    } finally {
+      rmSync(bin, { recursive: true, force: true });
+    }
   });
 });
