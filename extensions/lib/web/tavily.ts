@@ -124,7 +124,21 @@ export function createTavilyClient(opts: { fetch: FetchLike; apiKey: string }): 
 			}
 			throw new TavilyError(res.status, errorMessage(payload, text || "no details"));
 		}
-		return res.json();
+		let text: string;
+		try {
+			text = await res.text();
+		} catch (err) {
+			throw new TavilyError(res.status, `Tavily ${endpoint} request failed while reading the response: ${(err as Error).message}`);
+		}
+		let payload: unknown;
+		try {
+			payload = JSON.parse(text);
+		} catch {
+			payload = undefined;
+		}
+		if (!payload || typeof payload !== "object" || Array.isArray(payload))
+			throw new TavilyError(res.status, `Tavily ${endpoint} returned an invalid response: ${text.slice(0, 200)}`);
+		return payload;
 	}
 
 	return {

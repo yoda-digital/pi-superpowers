@@ -98,6 +98,30 @@ describe("Tavily client", () => {
     assert.equal(calls[0].headers.Authorization, `Bearer ${KEY}`);
   });
 
+  const rawClient = (respond) =>
+    createTavilyClient({ apiKey: KEY, fetch: async () => respond() });
+  const okText = (text) => ({ ok: true, status: 200, json: async () => JSON.parse(text), text: async () => text });
+
+  for (const [label, body] of [["HTML", "<html><body>Captive portal</body></html>"], ["empty", ""], ["null", "null"], ["a JSON array", "[1,2]"], ["a JSON string", '"hi"']]) {
+    it(`a 200 with ${label} body raises a TavilyError naming the endpoint and quoting the body`, async () => {
+      const client = rawClient(() => okText(body));
+      await assert.rejects(client.search({ query: "q" }), (e) =>
+        e instanceof TavilyError && /Tavily search returned an invalid response/.test(e.message) && e.message.includes(body.slice(0, 200)));
+    });
+  }
+
+  it("quotes at most the first 200 characters of an invalid body", async () => {
+    const body = "<html>" + "x".repeat(500);
+    const client = rawClient(() => okText(body));
+    await assert.rejects(client.extract({ urls: ["u"] }), (e) =>
+      e instanceof TavilyError && /Tavily extract/.test(e.message) && e.message.includes(body.slice(0, 200)) && !e.message.includes(body.slice(0, 201)));
+  });
+
+  it("a failed body read is a TavilyError naming the endpoint", async () => {
+    const client = rawClient(() => ({ ok: true, status: 200, json: async () => { throw new Error("timeout"); }, text: async () => { throw new Error("timeout"); } }));
+    await assert.rejects(client.search({ query: "q" }), (e) => e instanceof TavilyError && /Tavily search/.test(e.message) && /timeout/.test(e.message));
+  });
+
   it("turns HTTP errors into TavilyError with status and message", async () => {
     const { client } = fakeTavily({ search: () => ({ __status: 401, body: { detail: { error: "Unauthorized: missing or invalid API key." } } }) });
     await assert.rejects(client.search({ query: "q" }), (e) => e instanceof TavilyError && e.status === 401 && /invalid API key/.test(e.message));
