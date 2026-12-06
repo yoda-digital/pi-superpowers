@@ -200,6 +200,8 @@ export default function webExtension(pi: ExtensionAPI): void {
 		promptSnippet: "web_watch: report new web sources on a topic since the last check",
 		parameters: WatchParams,
 		namespace: NAMESPACE,
+		// Each call reads, then rewrites, the watch's state file: run them one at a time.
+		executionMode: "sequential",
 		annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
 		async execute(_id, params, signal) {
 			return toResult(await runWatch(client(), params, { stateDir: watchDir, now: () => new Date() }, signal));
