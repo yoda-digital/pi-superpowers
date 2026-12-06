@@ -1,5 +1,39 @@
 # Changelog
 
+## [2.4.2] - 2026-12-06
+
+Fixes from a full audit of the existing code.
+
+**Todo**
+- A failed `todo` call (for example invalid arguments from the model) no longer wipes the list on the next resume, branch switch or compaction, and no longer breaks every later `todo` call.
+
+**Subagents**
+- A malformed agent file (invalid YAML frontmatter) is skipped with a warning instead of breaking every dispatch.
+- A model-chosen `cwd` reached through a symlink no longer inherits the parent's project trust; the check uses real paths.
+- In a headless run of an untrusted project, project agents are not loaded, so they can neither run unconfirmed nor replace package agents. The result says which were skipped, and resume says why.
+- In parallel mode, one task's error is that task's failed result. The other tasks' results and ids are kept, and no child is started after the call returns.
+- `timeoutMinutes` is clamped to the largest value timers support (it used to kill every child after 1 ms). Invalid numeric settings are reported as warnings that say what was used.
+- Resume refuses a subagent that never started instead of resuming into an empty session, and a child still starting reports "still running".
+- Output over the cap is cut at a UTF-8 boundary with a visible `…[truncated N bytes]` marker, in linear time.
+- A child killed by a signal says so.
+
+**Web tools**
+- Derived `web_watch` names include a short hash of the query, so different queries (including non-Latin ones) no longer share a baseline. Existing watches are migrated to the new name and keep their history.
+- A watch called with a different query, or with a corrupt state file, moves the old file aside and says so, before any Tavily call. Only a missing file counts as a first run. State is written atomically.
+- Concurrent calls on the same watch are serialised within one Pi process, without slowing the other tools in the turn. A queued call honours cancellation.
+- A non-JSON, non-object or unreadable Tavily response raises an error naming the endpoint, not an "API error 200".
+- An empty quoted key in `tavily.env` is a configuration error. `/web-key` writes the key atomically with mode 600.
+- `/superpowers` reports a missing skills directory instead of throwing.
+
+**ask_user**
+- `recommended` points at the option the model meant when some labels are empty. Whitespace in labels is collapsed. An already-cancelled call never shows the card. Transcript previews no longer split emoji or overflow on wide text.
+
+**Tooling**
+- `npm run eval` tests this checkout, not the installed package, prints what it tests, handles a missing `pi`, and validates `--runs` and `--timeout-min`.
+- `sync-upstream.sh` rejects unknown flags, takes at most one ref and verifies it before use.
+- `typecheck.sh` prints the Pi it uses and fails clearly below 1.8.0.
+- The CI upstream job sets up Node 22.
+
 ## [2.4.1] - 2026-12-06
 
 - A subagent cancelled before its process starts is no longer spawned and then killed. If the cancel arrives while its prompt file is being written, it leaves no session record behind, so it no longer shows up as resumable.
