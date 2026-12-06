@@ -67,6 +67,7 @@ import {
 	isPathInside,
 	pruneChildSessions,
 	settleChildRun,
+	recordChildStart,
 	touchDir,
 	runChildProcess,
 	writeChildMeta,
@@ -420,7 +421,9 @@ async function runChild(dc: DispatchContext, req: ChildRequest, onUpdate?: OnRes
 			webExtensionPath: WEB_EXTENSION_PATH,
 		});
 
-		if (!req.resume) {
+		// Writing the prompt file awaited; a cancel that landed meanwhile must not leave a meta file behind.
+		recordChildStart(dc.signal, () => {
+			if (req.resume) return;
 			writeChildMeta(sessionDir, {
 				id: sessionId,
 				agent: agent.name,
@@ -431,7 +434,7 @@ async function runChild(dc: DispatchContext, req: ChildRequest, onUpdate?: OnRes
 				createdAt: new Date().toISOString(),
 				parentSessionId: dc.parentSessionId,
 			});
-		}
+		});
 		touchDir(sessionDir);
 
 		const invocation = getPiInvocation(args);

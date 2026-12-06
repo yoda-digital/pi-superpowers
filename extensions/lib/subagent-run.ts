@@ -182,6 +182,16 @@ export async function settleChildRun<T>(
 }
 
 /**
+ * Records that a child is starting: throws "Subagent was aborted" instead when
+ * the run was cancelled meanwhile, so a child that never ran leaves no meta
+ * file (which would count as resumable and resume into an empty session).
+ */
+export function recordChildStart(signal: AbortSignal | undefined, writeMeta: () => void): void {
+	if (signal?.aborted) throw new Error("Subagent was aborted");
+	writeMeta();
+}
+
+/**
  * What `resume` needs to reopen a child exactly as it was dispatched. Stored
  * next to the child's session file as `<id>.subagent.json`.
  */
