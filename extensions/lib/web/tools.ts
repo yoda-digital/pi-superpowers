@@ -6,7 +6,8 @@
  * No runtime imports from Pi, so the tests exercise this exact code.
  */
 
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TavilyClient, TavilyResult } from "./tavily.ts";
 
@@ -301,11 +302,59 @@ export interface WatchDetails {
 	results: ResultSummary[];
 }
 
+/** Trimmed, lower-cased, whitespace-collapsed: two spellings of one query are one watch. */
+export function normalizeWatchQuery(query: string): string {
+	return query.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+/**
+ * The state-file name for a watch. A derived name is a readable slug plus a
+ * short hash of the normalised query, so queries without Latin letters, or
+ * sharing a long prefix, never collide.
+ */
 export function watchName(query: string, name?: string): string {
-	const n = name?.trim() || query.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "watch";
+	let n = name?.trim();
+	if (!n) {
+		const normalized = normalizeWatchQuery(query);
+		const hash = createHash("sha256").update(normalized).digest("hex").slice(0, 8);
+		const slug = normalized.replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 50).replace(/-+$/, "");
+		n = `${slug || "watch"}-${hash}`;
+	}
 	if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(n)) throw new WebInputError('`name` may contain only letters, digits, ".", "_" and "-".');
 	return n;
 }
+
+function isWatchState(v: unknown): v is WatchState {
+	if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+	const s = v as Partial<WatchState>;
+	return (
+		typeof s.query === "string" &&
+		typeof s.lastRun === "string" &&
+		!!s.seen &&
+		typeof s.seen === "object" &&
+		!Array.isArray(s.seen)
+	);
+}
+
+/** Write to a temp file in the same directory, then rename: a crash never leaves a truncated state file. */
+function writeStateAtomic(file: string, state: WatchState): void {
+	const tmp = `${file}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
+	try {
+		writeFileSync(tmp, JSON.stringify(state, null, 2));
+		renameSync(tmp, file);
+	} catch (err) {
+		rmSync(tmp, { force: true });
+		throw err;
+	}
+}
+
+/** The pre-2.4.2 derived name: a slug of the query, no hash. */
+function legacyWatchName(query: string): string {
+	return query.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "watch";
+}
+
+/** Tail of the last queued call per state file: calls on one watch run one at a time, other tools stay parallel. */
+const watchQueues = new Map<string, Promise<unknown>>();
 
 export async function runWatch(
 	client: TavilyClient,
@@ -316,11 +365,56 @@ export async function runWatch(
 	if (!p.query?.trim()) throw new WebInputError("Provide the `query` to watch.");
 	const name = watchName(p.query, p.name);
 	const file = join(env.stateDir, `${name}.json`);
-	let state: WatchState | null = null;
+	const previous = watchQueues.get(file) ?? Promise.resolve();
+	const run = previous.catch(() => undefined).then(() => runWatchUnlocked(client, p, name, file, env, signal));
+	const tail = run.catch(() => undefined);
+	watchQueues.set(file, tail);
+	void tail.then(() => {
+		if (watchQueues.get(file) === tail) watchQueues.delete(file);
+	});
+	return run;
+}
+
+/** Move a pre-2.4.2 derived-name file to its hashed name when it tracks the same query. */
+function migrateLegacyWatch(query: string, file: string, stateDir: string): void {
+	if (existsSync(file)) return;
+	const legacy = join(stateDir, `${legacyWatchName(query)}.json`);
+	if (legacy === file) return;
+	let parsed: unknown;
 	try {
-		state = JSON.parse(readFileSync(file, "utf8")) as WatchState;
+		parsed = JSON.parse(readFileSync(legacy, "utf8"));
 	} catch {
-		/* first run */
+		return;
+	}
+	if (isWatchState(parsed) && normalizeWatchQuery(parsed.query) === normalizeWatchQuery(query)) renameSync(legacy, file);
+}
+
+async function runWatchUnlocked(
+	client: TavilyClient,
+	p: WatchParams,
+	name: string,
+	file: string,
+	env: { stateDir: string; now: () => Date },
+	signal?: AbortSignal,
+): Promise<WebToolOutput<WatchDetails>> {
+	if (!p.name?.trim()) migrateLegacyWatch(p.query, file, env.stateDir);
+	let state: WatchState | null = null;
+	let corrupt = false;
+	let raw: string | null = null;
+	try {
+		raw = readFileSync(file, "utf8");
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code !== "ENOENT")
+			throw new Error(`web_watch could not read its state file ${file}: ${(err as Error).message}`);
+	}
+	if (raw !== null) {
+		try {
+			const parsed: unknown = JSON.parse(raw);
+			if (isWatchState(parsed)) state = parsed;
+			else corrupt = true;
+		} catch {
+			corrupt = true;
+		}
 	}
 
 	const data = await client.search(searchBody(p.query.trim(), { ...p, max_results: p.max_results ?? 10 }), signal);
@@ -329,11 +423,25 @@ export async function runWatch(
 	const chars = intIn(p.max_chars, 0, 100_000, DEFAULT_SNIPPET_CHARS);
 	mkdirSync(env.stateDir, { recursive: true });
 
+	const notices: string[] = [];
+	if (corrupt) {
+		const aside = `${name}.json.corrupt-${stamp.replace(/:/g, "-")}`;
+		renameSync(file, join(env.stateDir, aside));
+		notices.push(`The previous state file could not be read (invalid JSON or an unexpected shape). It was moved to ${aside} and a new baseline was started.`);
+	}
+	if (state && normalizeWatchQuery(state.query) !== normalizeWatchQuery(p.query)) {
+		notices.push(
+			`Query changed: this watch tracked "${state.query}" (last run ${state.lastRun}). Its history was discarded and a new baseline was started for "${p.query.trim()}".`,
+		);
+		state = null;
+	}
+
 	if (!state) {
 		state = { name, query: p.query.trim(), created: stamp, lastRun: stamp, seen: Object.fromEntries(results.map((r) => [r.url, stamp])) };
-		writeFileSync(file, JSON.stringify(state, null, 2));
+		writeStateAtomic(file, state);
+		const notice = notices.map((n) => `${n}\n\n`).join("");
 		return {
-			text: `## Watch "${name}": baseline — ${results.length} sources recorded\n\nLater calls with the same name report only sources not seen before.\n\n${formatResults(results, chars)}\n`,
+			text: `## Watch "${name}": baseline — ${results.length} sources recorded\n\n${notice}Later calls with the same name report only sources not seen before.\n\n${formatResults(results, chars)}\n`,
 			details: { name, baseline: true, results: results.map(summary) },
 		};
 	}
@@ -341,8 +449,9 @@ export async function runWatch(
 	const fresh = results.filter((r) => !(r.url in state!.seen));
 	const previousRun = state.lastRun;
 	for (const r of fresh) state.seen[r.url] = stamp;
+	state.name = name;
 	state.lastRun = stamp;
-	writeFileSync(file, JSON.stringify(state, null, 2));
+	writeStateAtomic(file, state);
 	const header = `## Watch "${name}": ${fresh.length} new source${fresh.length === 1 ? "" : "s"} since ${previousRun}`;
 	return {
 		text: fresh.length ? `${header}\n\n${formatResults(fresh, chars)}\n` : `${header}\n\nNo new sources.\n`,
