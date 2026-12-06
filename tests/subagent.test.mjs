@@ -20,6 +20,7 @@ import {
   PROMPT_MODE_ENV,
   buildChildArgs,
   buildChildTask,
+  capText,
   childModelLabel,
   childNeedsWebTools,
   getFinalAnswer,
@@ -216,6 +217,33 @@ describe("final output", () => {
 
   it("is empty when there is nothing", () => {
     assert.equal(getFinalOutput([]), "");
+  });
+});
+
+describe("capText", () => {
+  it("returns text within the cap unchanged", () => {
+    assert.equal(capText("hello", 5), "hello");
+  });
+
+  it("cuts at the byte cap and says how many bytes were dropped", () => {
+    const out = capText("a".repeat(100), 40);
+    assert.equal(out, `${"a".repeat(40)}\n…[truncated 60 bytes]`);
+  });
+
+  it("never splits a multibyte character, and counts the dropped bytes exactly", () => {
+    const text = "語".repeat(20); // 3 bytes each, 60 bytes
+    const out = capText(text, 31);
+    const [kept, marker] = out.split("\n…");
+    assert.equal(kept, "語".repeat(10));
+    assert.ok(!kept.includes("\uFFFD"));
+    assert.equal(marker, "[truncated 30 bytes]");
+  });
+
+  it("is linear on large multibyte text", () => {
+    const text = "語".repeat(51_200);
+    const t0 = performance.now();
+    for (let i = 0; i < 10; i++) capText(text, 50 * 1024);
+    assert.ok(performance.now() - t0 < 200, "10 calls on 150 KB of CJK must be fast");
   });
 });
 

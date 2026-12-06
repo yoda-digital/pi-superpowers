@@ -295,3 +295,18 @@ export class ChildEventCollector {
 		return getFinalOutput(this.messages);
 	}
 }
+
+/**
+ * Cut `text` to at most `cap` UTF-8 bytes, on a character boundary, and say
+ * so: "…[truncated N bytes]" on its own line, N being the bytes dropped. The
+ * parent model and a chain's `{previous}` must not take a cut answer for a
+ * complete one. One encode and one slice: linear in the text's size.
+ */
+export function capText(text: string, cap: number): string {
+	const buf = Buffer.from(text, "utf8");
+	if (buf.length <= cap) return text;
+	let end = cap;
+	// Back up off UTF-8 continuation bytes (10xxxxxx) to the start of the character cut in half.
+	while (end > 0 && (buf[end] & 0xc0) === 0x80) end--;
+	return `${buf.subarray(0, end).toString("utf8")}\n…[truncated ${buf.length - end} bytes]`;
+}

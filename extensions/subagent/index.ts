@@ -36,6 +36,7 @@ import { CHILD_ENV } from "../lib/bootstrap.ts";
 import {
 	buildChildArgs,
 	buildChildTask,
+	capText,
 	ChildEventCollector,
 	type ChildUsage,
 	type ChildUsageRecord,
@@ -173,13 +174,6 @@ function formatToolCall(
 			return themeFg("accent", toolName) + themeFg("dim", ` ${preview}`);
 		}
 	}
-}
-
-function capText(text: string, cap: number): string {
-	if (Buffer.byteLength(text, "utf8") <= cap) return text;
-	let truncated = text.slice(0, cap);
-	while (Buffer.byteLength(truncated, "utf8") > cap) truncated = truncated.slice(0, -1);
-	return truncated;
 }
 
 // ---------------------------------------------------------------------------

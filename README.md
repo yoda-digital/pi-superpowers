@@ -148,7 +148,7 @@ What a child can do is narrower than what its parent can do:
 - It only has the tools its agent lists, and never the `subagent` tool, so subagents can't spawn subagents.
 - If its agent lists a `web_*` tool or allows all tools, the web extension is loaded into it explicitly.
 
-Every result ends with a footer naming the child's id, model and token usage, plus the exact call to resume it. The children's usage counts toward your session totals. The parent session stores a summary of each child (final answer, a capped list of tool calls, usage) and leaves the full transcript in the child's own session file.
+Every result ends with a footer naming the child's id, model and token usage, plus the exact call to resume it. The children's usage counts toward your session totals. The parent session stores a summary of each child (final answer, a capped list of tool calls, usage) and leaves the full transcript in the child's own session file. A final answer over 50 KiB is cut and ends with `…[truncated N bytes]`, so neither you nor the next chain step mistakes it for the whole answer.
 
 Resume reopens a child's session with the same agent, model and working directory and sends `task` as its next message. Subagent-driven development needs this: in fix rounds 1 to 3, the review findings go back to the same implementer, which still has its context. You can resume a child after `/new` or a restart. You can't resume one that's still running. Child sessions belonging to a parent that hasn't dispatched or resumed anything for `sessionRetentionDays` are deleted when a session starts.
 
