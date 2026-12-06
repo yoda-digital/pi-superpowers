@@ -128,7 +128,7 @@ describe("Tavily client", () => {
     it(`a 200 with ${label} body raises a TavilyError naming the endpoint and quoting the body`, async () => {
       const client = rawClient(() => okText(body));
       await assert.rejects(client.search({ query: "q" }), (e) =>
-        e instanceof TavilyError && /Tavily search returned an invalid response/.test(e.message) && e.message.includes(body.slice(0, 200)));
+        e instanceof TavilyError && e.status === 200 && e.message === `Tavily search returned an invalid response (HTTP 200): ${body.slice(0, 200)}` && !/API error/.test(e.message));
     });
   }
 

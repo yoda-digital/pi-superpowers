@@ -16,8 +16,9 @@ export const TAVILY_KEY_ENV = "TAVILY_API_KEY";
 
 export class TavilyError extends Error {
 	readonly status: number;
-	constructor(status: number, message: string) {
-		super(status ? `Tavily API error ${status}: ${message}` : message);
+	/** `apiError: false` for a response that is not an API error (e.g. an unparsable 200): no "API error" prefix. */
+	constructor(status: number, message: string, opts: { apiError?: boolean } = {}) {
+		super(status && opts.apiError !== false ? `Tavily API error ${status}: ${message}` : message);
 		this.status = status;
 	}
 }
@@ -148,7 +149,9 @@ export function createTavilyClient(opts: { fetch: FetchLike; apiKey: string }): 
 			payload = undefined;
 		}
 		if (!payload || typeof payload !== "object" || Array.isArray(payload))
-			throw new TavilyError(res.status, `Tavily ${endpoint} returned an invalid response: ${text.slice(0, 200)}`);
+			throw new TavilyError(res.status, `Tavily ${endpoint} returned an invalid response (HTTP ${res.status}): ${text.slice(0, 200)}`, {
+				apiError: false,
+			});
 		return payload;
 	}
 
