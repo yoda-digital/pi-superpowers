@@ -577,6 +577,20 @@ describe("runChildProcess", () => {
     assert.equal(c.usageRecords.length, 1);
   });
 
+  it("does not start a child when cancellation arrives before spawn", async () => {
+    const outcome = await runChildProcess({
+      command: join(scratch, "no-such-binary"),
+      args: [],
+      cwd: scratch,
+      env: process.env,
+      stdin: "unused",
+      signal: AbortSignal.abort(),
+      onEvent: () => assert.fail("a cancelled child must not emit events"),
+    });
+    assert.equal(outcome.aborted, true);
+    assert.equal(outcome.spawnError, undefined);
+  });
+
   it("stops the child on abort", async () => {
     const ac = new AbortController();
     setTimeout(() => ac.abort(), 200);
