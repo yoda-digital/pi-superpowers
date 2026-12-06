@@ -286,12 +286,6 @@ describe("web tools", () => {
     assert.deepEqual(webToolNames, ["web_fetch", "web_search", "web_verify", "web_watch"]);
   });
 
-  it("web_watch runs sequentially, so parallel calls never race on its state file", () => {
-    const block = webSource.slice(webSource.indexOf('name: "web_watch"'));
-    const own = block.slice(0, block.indexOf("pi.registerTool(") === -1 ? undefined : block.indexOf("pi.registerTool("));
-    assert.match(own, /executionMode: "sequential"/);
-  });
-
   it("no shipped agent depends on the external vsearch CLI", () => {
     for (const a of shippedAgents) assert.doesNotMatch(read("agents", `${a}.md`), /vsearch/, a);
   });

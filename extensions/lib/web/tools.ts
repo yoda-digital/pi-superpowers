@@ -353,6 +353,9 @@ function legacyWatchName(query: string): string {
 	return query.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "watch";
 }
 
+/** Tail of the last queued call per state file: calls on one watch run one at a time, other tools stay parallel. */
+const watchQueues = new Map<string, Promise<unknown>>();
+
 export async function runWatch(
 	client: TavilyClient,
 	p: WatchParams,
@@ -362,7 +365,14 @@ export async function runWatch(
 	if (!p.query?.trim()) throw new WebInputError("Provide the `query` to watch.");
 	const name = watchName(p.query, p.name);
 	const file = join(env.stateDir, `${name}.json`);
-	return runWatchUnlocked(client, p, name, file, env, signal);
+	const previous = watchQueues.get(file) ?? Promise.resolve();
+	const run = previous.catch(() => undefined).then(() => runWatchUnlocked(client, p, name, file, env, signal));
+	const tail = run.catch(() => undefined);
+	watchQueues.set(file, tail);
+	void tail.then(() => {
+		if (watchQueues.get(file) === tail) watchQueues.delete(file);
+	});
+	return run;
 }
 
 /** Move a pre-2.4.2 derived-name file to its hashed name when it tracks the same query. */

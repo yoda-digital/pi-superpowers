@@ -371,6 +371,27 @@ describe("web_watch", () => {
     assert.equal(readFileSync(join(stateDir, "watch.json"), "utf8"), content);
   });
 
+  it("concurrent calls with the same name are serialised, so every URL lands in seen", async () => {
+    const stateDir = join(dir, "watch");
+    let n = 0;
+    const t = fakeTavily({ search: async () => { const i = ++n; await new Promise((r) => setTimeout(r, i === 1 ? 30 : 0)); return { results: [result(i)] }; } });
+    const env = { stateDir, now: () => new Date() };
+    const [a, b] = await Promise.all([runWatch(t.client, { query: "topic", name: "w" }, env), runWatch(t.client, { query: "topic", name: "w" }, env)]);
+    assert.equal(a.details.baseline, true);
+    assert.equal(b.details.baseline, false);
+    assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(stateDir, "w.json"), "utf8")).seen).sort(), ["https://site1.example/page1", "https://site2.example/page2"]);
+  });
+
+  it("a failed call does not block later calls on the same watch", async () => {
+    const stateDir = join(dir, "watch");
+    let n = 0;
+    const t = fakeTavily({ search: () => (++n === 1 ? { __status: 500, body: { error: "boom" } } : { results: [result(1)] }) });
+    const env = { stateDir, now: () => new Date() };
+    const [a, b] = await Promise.allSettled([runWatch(t.client, { query: "topic", name: "w" }, env), runWatch(t.client, { query: "topic", name: "w" }, env)]);
+    assert.equal(a.status, "rejected");
+    assert.equal(b.status, "fulfilled");
+  });
+
   it("a different query under an existing name starts a fresh baseline and says so", async () => {
     const stateDir = join(dir, "watch");
     let t = fakeTavily(searchRoute([result(1)]));
