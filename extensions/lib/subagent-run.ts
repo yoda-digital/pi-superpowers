@@ -427,7 +427,27 @@ export async function runPool<TIn, TOut>(
  * (unknown model, no models available) leaves a meta file and no session; Pi
  * would quietly start an empty session under that id and report it resumed.
  */
-export function childResumeRefusal(found: { dir: string; meta: ChildSessionMeta }): string | undefined {
+export function childResumeRefusal(
+	found: { dir: string; meta: ChildSessionMeta },
+	opts: { running?: boolean } = {},
+): string | undefined {
+	// A child still starting up has no session file yet; it is running, not failed.
+	if (opts.running) return `subagent ${found.meta.id} is still running; wait for its result before resuming it`;
 	if (findChildSessionFile(found.dir, found.meta.id)) return undefined;
 	return `Cannot resume ${found.meta.id}: this subagent never started (it has no session, so there is no context to continue). Dispatch a fresh subagent instead.`;
+}
+
+/**
+ * Why a resumed child's agent was not found. In a headless run of an untrusted
+ * project, project agents are not loaded at all, which is not the same as the
+ * agent having been deleted.
+ */
+export function resumeAgentMissingMessage(
+	meta: ChildSessionMeta,
+	opts: { projectAgentHidden: boolean; available: string },
+): string {
+	if (opts.projectAgentHidden) {
+		return `Cannot resume ${meta.id}: its agent "${meta.agent}" is a project agent, and project agents are not loaded in a headless run of an untrusted project. Trust the project or run with a UI to resume it.`;
+	}
+	return `Cannot resume ${meta.id}: its agent "${meta.agent}" no longer exists. Dispatch a fresh subagent instead (available agents: ${opts.available}).`;
 }

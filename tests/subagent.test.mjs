@@ -46,6 +46,7 @@ import {
 import {
   childProjectTrusted,
   childResumeRefusal,
+  resumeAgentMissingMessage,
   childSessionDir,
   findChildSession,
   findChildSessionFile,
@@ -791,6 +792,28 @@ describe("child session store", () => {
     assert.match(refusal, /fresh/);
     writeFileSync(join(dir, "2026-10-10T10-00-00-000Z_impl-early-exit.jsonl"), "{}\n");
     assert.equal(childResumeRefusal({ dir, meta }), undefined);
+  });
+
+  it("reports a child that is still running (or starting up) as running, not as never started", () => {
+    const dir = childSessionDir(root, "parent-resume-running");
+    const meta = { id: "impl-starting", agent: "implementer", cwd: scratch, createdAt: "2026-01-01T00:00:00Z" };
+    writeChildMeta(dir, meta);
+    const refusal = childResumeRefusal({ dir, meta }, { running: true });
+    assert.match(refusal, /still running|already running/);
+    assert.doesNotMatch(refusal, /never started/);
+    assert.match(childResumeRefusal({ dir, meta }, { running: false }), /never started/);
+  });
+
+  it("explains a resume of a project agent hidden in a headless untrusted run instead of calling it gone", () => {
+    const meta = { id: "rev-1", agent: "proj-reviewer", cwd: scratch, createdAt: "t" };
+    const hidden = resumeAgentMissingMessage(meta, { projectAgentHidden: true, available: "a (user)" });
+    assert.doesNotMatch(hidden, /no longer exists/);
+    assert.match(hidden, /project agents are not loaded/i);
+    assert.match(hidden, /headless/);
+    assert.match(hidden, /trust/);
+    const gone = resumeAgentMissingMessage(meta, { projectAgentHidden: false, available: "a (user)" });
+    assert.match(gone, /"proj-reviewer" no longer exists/);
+    assert.match(gone, /a \(user\)/);
   });
 
   it("prunes parent directories older than the retention period", () => {

@@ -64,6 +64,7 @@ import {
 	buildSubagentRecap,
 	childProjectTrusted,
 	childResumeRefusal,
+	resumeAgentMissingMessage,
 	childSessionDir,
 	collectResumableChildren,
 	findChildSession,
@@ -653,15 +654,16 @@ export default function (pi: ExtensionAPI) {
 			if (hasResume && params.resume) {
 				const found = findChildSession(sessionsRoot(), childSessionDir(sessionsRoot(), dc.parentSessionId), params.resume);
 				if (!found) return done(`No subagent with id "${params.resume}" to resume. Dispatch a fresh one instead.`, [], true);
-				const noSession = childResumeRefusal(found);
+				const noSession = childResumeRefusal(found, { running: runningChildren.has(found.meta.id) });
 				if (noSession) return done(noSession, [], true);
 				const agent = discoverAgents(ctx.cwd, "both", { loadProject }).agents.find((a) => a.name === found.meta.agent);
 				if (!agent) {
-					return done(
-						`Cannot resume ${found.meta.id}: its agent "${found.meta.agent}" no longer exists. Dispatch a fresh subagent instead (available agents: ${availableList()}).`,
-						[],
-						true,
-					);
+					const projectAgentHidden =
+						!loadProject &&
+						discoverAgents(ctx.cwd, "project", { loadProject: true }).agents.some(
+							(a) => a.name === found.meta.agent && a.source === "project",
+						);
+					return done(resumeAgentMissingMessage(found.meta, { projectAgentHidden, available: availableList() }), [], true);
 				}
 				resumeTarget = { found, agent };
 			}
