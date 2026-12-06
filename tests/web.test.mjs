@@ -4,7 +4,7 @@
  * extensions/web.ts calls.
  */
 
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, mkdirSync, existsSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -392,6 +392,41 @@ describe("web_watch", () => {
     assert.equal(b.status, "fulfilled");
   });
 
+  it("a corrupt state file that cannot be moved aside fails before any Tavily call, naming the file", async () => {
+    const stateDir = join(dir, "watch");
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(join(stateDir, "w.json"), "{ broken");
+    chmodSync(stateDir, 0o555);
+    try {
+      const t = fakeTavily(searchRoute([result(1)]));
+      await assert.rejects(runWatch(t.client, { query: "topic", name: "w" }, { stateDir, now: () => new Date() }), /w\.json/);
+      assert.equal(t.calls.length, 0, "no credits may be spent when the corrupt file cannot be moved");
+    } finally {
+      chmodSync(stateDir, 0o755);
+    }
+  });
+
+  it("a call still waiting in the queue honours its abort signal and leaves the queue healthy", async () => {
+    const stateDir = join(dir, "watch");
+    let release;
+    const gate = new Promise((r) => (release = r));
+    let n = 0;
+    const t = fakeTavily({ search: async () => { const i = ++n; if (i === 1) await gate; return { results: [result(i)] }; } });
+    const env = { stateDir, now: () => new Date() };
+    const first = runWatch(t.client, { query: "topic", name: "w" }, env);
+    const ac = new AbortController();
+    const waiting = runWatch(t.client, { query: "topic", name: "w" }, env, ac.signal);
+    await new Promise((r) => setTimeout(r, 10));
+    ac.abort();
+    await assert.rejects(waiting, (err) => err.name === "AbortError");
+    release();
+    assert.equal((await first).details.baseline, true);
+    assert.equal(t.calls.length, 1, "the aborted call must not run");
+    const later = await runWatch(t.client, { query: "topic", name: "w" }, env);
+    assert.equal(later.details.baseline, false);
+    assert.equal(t.calls.length, 2);
+  });
+
   it("a different query under an existing name starts a fresh baseline and says so", async () => {
     const stateDir = join(dir, "watch");
     let t = fakeTavily(searchRoute([result(1)]));
@@ -406,5 +441,8 @@ describe("web_watch", () => {
     assert.equal(stored.query, "second topic");
     assert.deepEqual(Object.keys(stored.seen).sort(), ["https://site1.example/page1", "https://site2.example/page2"]);
     assert.equal(stored.created, "2026-01-02T00:00:00.000Z");
+    const aside = "shared.json.query-changed-2026-01-02T00-00-00.000Z";
+    assert.equal(JSON.parse(readFileSync(join(stateDir, aside), "utf8")).query, "first topic");
+    assert.ok(out.text.includes(aside), out.text);
   });
 });

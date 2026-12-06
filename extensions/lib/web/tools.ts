@@ -366,13 +366,38 @@ export async function runWatch(
 	const name = watchName(p.query, p.name);
 	const file = join(env.stateDir, `${name}.json`);
 	const previous = watchQueues.get(file) ?? Promise.resolve();
-	const run = previous.catch(() => undefined).then(() => runWatchUnlocked(client, p, name, file, env, signal));
+	const run = waitTurn(previous, signal).then(() => runWatchUnlocked(client, p, name, file, env, signal));
 	const tail = run.catch(() => undefined);
 	watchQueues.set(file, tail);
 	void tail.then(() => {
 		if (watchQueues.get(file) === tail) watchQueues.delete(file);
 	});
 	return run;
+}
+
+/**
+ * Resolve once the previous call on this watch has settled, or reject with an
+ * AbortError as soon as the signal aborts: a call waiting its turn never runs
+ * after its caller gave up. The queue itself only follows `previous`, so an
+ * aborted waiter does not unblock later calls early.
+ */
+function waitTurn(previous: Promise<unknown>, signal?: AbortSignal): Promise<void> {
+	const settled = previous.then(
+		() => undefined,
+		() => undefined,
+	);
+	if (!signal) return settled;
+	const abortError = () => new DOMException("web_watch was aborted while waiting for an earlier call on the same watch", "AbortError");
+	if (signal.aborted) return Promise.reject(abortError());
+	return new Promise<void>((resolve, reject) => {
+		const onAbort = () => reject(abortError());
+		signal.addEventListener("abort", onAbort, { once: true });
+		void settled.then(() => {
+			signal.removeEventListener("abort", onAbort);
+			if (signal.aborted) reject(abortError());
+			else resolve();
+		});
+	});
 }
 
 /** Move a pre-2.4.2 derived-name file to its hashed name when it tracks the same query. */
@@ -387,6 +412,17 @@ function migrateLegacyWatch(query: string, file: string, stateDir: string): void
 		return;
 	}
 	if (isWatchState(parsed) && normalizeWatchQuery(parsed.query) === normalizeWatchQuery(query)) renameSync(legacy, file);
+}
+
+/** Rename a state file to `<name>.json.<reason>-<stamp>`; a failure names the file and stops the call. */
+function moveStateAside(file: string, name: string, reason: string, stamp: string, stateDir: string): string {
+	const aside = `${name}.json.${reason}-${stamp.replace(/:/g, "-")}`;
+	try {
+		renameSync(file, join(stateDir, aside));
+	} catch (err) {
+		throw new Error(`web_watch could not move its state file ${file} aside to ${aside}: ${(err as Error).message}. Fix or remove that file and retry.`);
+	}
+	return aside;
 }
 
 async function runWatchUnlocked(
@@ -417,24 +453,25 @@ async function runWatchUnlocked(
 		}
 	}
 
-	const data = await client.search(searchBody(p.query.trim(), { ...p, max_results: p.max_results ?? 10 }), signal);
-	const results = data.results ?? [];
 	const stamp = env.now().toISOString();
-	const chars = intIn(p.max_chars, 0, 100_000, DEFAULT_SNIPPET_CHARS);
-	mkdirSync(env.stateDir, { recursive: true });
-
 	const notices: string[] = [];
+	// Move unusable or superseded state aside before any API call: a failed move must not spend credits.
 	if (corrupt) {
-		const aside = `${name}.json.corrupt-${stamp.replace(/:/g, "-")}`;
-		renameSync(file, join(env.stateDir, aside));
+		const aside = moveStateAside(file, name, "corrupt", stamp, env.stateDir);
 		notices.push(`The previous state file could not be read (invalid JSON or an unexpected shape). It was moved to ${aside} and a new baseline was started.`);
 	}
 	if (state && normalizeWatchQuery(state.query) !== normalizeWatchQuery(p.query)) {
+		const aside = moveStateAside(file, name, "query-changed", stamp, env.stateDir);
 		notices.push(
-			`Query changed: this watch tracked "${state.query}" (last run ${state.lastRun}). Its history was discarded and a new baseline was started for "${p.query.trim()}".`,
+			`Query changed: this watch tracked "${state.query}" (last run ${state.lastRun}). Its history was moved to ${aside} and a new baseline was started for "${p.query.trim()}".`,
 		);
 		state = null;
 	}
+
+	const data = await client.search(searchBody(p.query.trim(), { ...p, max_results: p.max_results ?? 10 }), signal);
+	const results = data.results ?? [];
+	const chars = intIn(p.max_chars, 0, 100_000, DEFAULT_SNIPPET_CHARS);
+	mkdirSync(env.stateDir, { recursive: true });
 
 	if (!state) {
 		state = { name, query: p.query.trim(), created: stamp, lastRun: stamp, seen: Object.fromEntries(results.map((r) => [r.url, stamp])) };
