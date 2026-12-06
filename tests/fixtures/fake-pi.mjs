@@ -3,6 +3,7 @@
 // Behaviour is chosen with FAKE_PI_MODE; the answer echoes what the child
 // received (argv, stdin, the child marker) so tests can assert on it.
 
+import { appendFileSync } from "node:fs";
 const args = process.argv.slice(2);
 const flag = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
 const mode = process.env.FAKE_PI_MODE ?? "ok";
@@ -65,6 +66,11 @@ process.stdin.on("end", () => {
       return;
     case "turn-then-hang":
       emit(assistant([{ type: "text", text: "partial" }]));
+      setInterval(() => {}, 1000);
+      return;
+    case "count-term":
+      // Records every SIGTERM it receives (one line each) and keeps running.
+      process.on("SIGTERM", () => appendFileSync(process.env.FAKE_PI_TERM_LOG, "TERM\n"));
       setInterval(() => {}, 1000);
       return;
     case "ignore-term":

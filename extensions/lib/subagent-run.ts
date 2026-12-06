@@ -47,7 +47,13 @@ const STDERR_CAP = 16 * 1024;
 export function runChildProcess(opts: ChildRunOptions): Promise<ChildRunOutcome> {
 	return new Promise((resolve) => {
 		const outcome: ChildRunOutcome = { exitCode: null, exitSignal: null, stderr: "", timedOut: false, aborted: false };
+		if (opts.signal?.aborted) {
+			outcome.aborted = true;
+			resolve(outcome);
+			return;
+		}
 		let settled = false;
+		let stopping = false;
 		let timeoutTimer: NodeJS.Timeout | undefined;
 		let killTimer: NodeJS.Timeout | undefined;
 
@@ -97,7 +103,8 @@ export function runChildProcess(opts: ChildRunOptions): Promise<ChildRunOutcome>
 		});
 
 		const stop = () => {
-			if (proc.exitCode !== null || proc.signalCode !== null) return;
+			if (settled || stopping || proc.exitCode !== null || proc.signalCode !== null) return;
+			stopping = true;
 			proc.kill("SIGTERM");
 			killTimer = setTimeout(() => {
 				// `proc.killed` only says a signal was sent; check whether it actually exited.
@@ -172,6 +179,16 @@ export async function settleChildRun<T>(
 			/* usage could not be recorded; the run's outcome stands */
 		}
 	}
+}
+
+/**
+ * Records that a child is starting: throws "Subagent was aborted" instead when
+ * the run was cancelled meanwhile, so a child that never ran leaves no meta
+ * file (which would count as resumable and resume into an empty session).
+ */
+export function recordChildStart(signal: AbortSignal | undefined, writeMeta: () => void): void {
+	if (signal?.aborted) throw new Error("Subagent was aborted");
+	writeMeta();
 }
 
 /**

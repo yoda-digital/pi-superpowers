@@ -4,7 +4,7 @@
 
 Superpowers is a set of skills that makes a coding agent work like a careful engineer: brainstorm before building, write a plan, test first, debug from the root cause, get reviewed, verify before claiming it's done. Upstream ships a small Pi extension that loads the skills. That's enough to read them, but not enough to run the workflows at full strength. The skills expect subagents they can resume, a model choice per dispatch, a todo list, and a bootstrap that stays put for the whole session. This package provides all of that natively in Pi, and it's tuned to work on local models as well as hosted ones.
 
-Version 2.4.0 vendors Superpowers v7.0.2 (pinned in `UPSTREAM.json`). It requires Pi >= 1.8.0 and Node.js 22.19 or newer. See [CHANGELOG.md](CHANGELOG.md).
+Version 2.4.1 vendors Superpowers v7.0.2 (pinned in `UPSTREAM.json`). It requires Pi >= 1.8.0 and Node.js 22.19 or newer. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Quick start
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## [2.4.1] - 2026-12-06
+
+- A subagent cancelled before its process starts is no longer spawned and then killed. If the cancel arrives while its prompt file is being written, it leaves no session record behind, so it no longer shows up as resumable.
+- When a subagent's timeout and a cancel both fire, the child gets one SIGTERM instead of two, and no stray kill timer is left running.
+
 ## [2.4.0] - 2026-12-06
 
 - **Requires Pi 1.8.0 and Node.js 22.19.** Older versions are no longer supported.

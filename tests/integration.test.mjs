@@ -56,11 +56,12 @@ describe("tool schemas", () => {
 });
 
 describe("package manifest", () => {
-  it("is release 2.4.0 with the Pi 1.8 and Node 22.19 floors, and ships its changelog", () => {
-    assert.equal(pkg.version, "2.4.0");
+  it("is release 2.4.1 with the Pi 1.8 and Node 22.19 floors, and ships its changelog", () => {
+    assert.equal(pkg.version, "2.4.1");
     assert.equal(pkg.engines.node, ">=22.19.0");
     assert.ok(pkg.files.includes("CHANGELOG.md"));
-    assert.match(read("CHANGELOG.md"), /^## \[2\.4\.0\] - \d{4}-\d{2}-\d{2}$/m);
+    // The newest changelog entry is the package's own version.
+    assert.equal(/^## \[([^\]]+)\]/m.exec(read("CHANGELOG.md"))?.[1], pkg.version);
     assert.match(read("README.md"), /Pi (>=|≥) ?1\.8/);
   });
 

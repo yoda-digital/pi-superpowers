@@ -7,7 +7,7 @@
  * The runner is driven end to end against tests/fixtures/fake-pi.mjs.
  */
 
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,6 +47,7 @@ import {
   isPathInside,
   pruneChildSessions,
   settleChildRun,
+  recordChildStart,
   touchDir,
   runChildProcess,
   writeChildMeta,
@@ -432,6 +433,21 @@ describe("resolveModelChoice", () => {
 // Runner, against a fake `pi`
 // ---------------------------------------------------------------------------
 
+describe("recordChildStart", () => {
+  it("writes the child's meta when the run is still wanted", () => {
+    let written = 0;
+    recordChildStart(undefined, () => written++);
+    recordChildStart(new AbortController().signal, () => written++);
+    assert.equal(written, 2);
+  });
+
+  it("writes no meta for a child cancelled before it starts", () => {
+    let written = 0;
+    assert.throws(() => recordChildStart(AbortSignal.abort(), () => written++), /Subagent was aborted/);
+    assert.equal(written, 0);
+  });
+});
+
 describe("settleChildRun", () => {
   const harness = (recordUsage) => {
     const calls = { cleanup: 0, record: 0 };
@@ -575,6 +591,43 @@ describe("runChildProcess", () => {
     const { outcome, c } = await runFake("turn-then-hang", { signal: ac.signal });
     assert.equal(outcome.aborted, true);
     assert.equal(c.usageRecords.length, 1);
+  });
+
+  it("does not start a child when cancellation arrives before spawn", async () => {
+    const outcome = await runChildProcess({
+      command: join(scratch, "no-such-binary"),
+      args: [],
+      cwd: scratch,
+      env: process.env,
+      stdin: "unused",
+      signal: AbortSignal.abort(),
+      onEvent: () => assert.fail("a cancelled child must not emit events"),
+    });
+    assert.equal(outcome.aborted, true);
+    assert.equal(outcome.spawnError, undefined);
+  });
+
+  it("sends one SIGTERM when the timeout and an abort both fire", async () => {
+    const log = join(scratch, "term-count.log");
+    rmSync(log, { force: true });
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 250);
+    const events = [];
+    const outcome = await runChildProcess({
+      command: process.execPath,
+      args: [FAKE_PI],
+      cwd: scratch,
+      env: { ...process.env, FAKE_PI_MODE: "count-term", FAKE_PI_TERM_LOG: log },
+      stdin: "Task: hello",
+      signal: ac.signal,
+      timeoutMs: 100,
+      killGraceMs: 600,
+      onEvent: (e) => events.push(e),
+    });
+    assert.equal(outcome.timedOut, true);
+    assert.equal(outcome.aborted, true);
+    assert.equal(outcome.exitSignal, "SIGKILL");
+    assert.equal(readFileSync(log, "utf8"), "TERM\n");
   });
 
   it("stops the child on abort", async () => {
