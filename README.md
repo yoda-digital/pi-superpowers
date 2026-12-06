@@ -144,7 +144,7 @@ Each child is a separate process: `pi --mode json -p --no-extensions --no-skills
 What a child can do is narrower than what its parent can do:
 
 - It gets the project's AGENTS.md or CLAUDE.md, unless its agent sets `contextFiles: false`.
-- It inherits the parent's project trust (`--approve` or `--no-approve`), but only when its working directory is inside the parent's project. Anywhere else it runs with `--no-approve`.
+- It inherits the parent's project trust (`--approve` or `--no-approve`), but only when its working directory is inside the parent's project once symlinks are resolved (a symlink in the project that points elsewhere doesn't count). Anywhere else it runs with `--no-approve`.
 - It only has the tools its agent lists, and never the `subagent` tool, so subagents can't spawn subagents.
 - If its agent lists a `web_*` tool or allows all tools, the web extension is loaded into it explicitly.
 
