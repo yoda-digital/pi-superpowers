@@ -14,9 +14,8 @@ import {
 	type AgentConfig,
 	agentOrigin,
 	type AgentScope,
+	collectAgents,
 	findNearestProjectAgentsDir,
-	loadAgentsFromDir,
-	mergeAgents,
 	PACKAGE_AGENTS_DIR,
 } from "../lib/agent-config.ts";
 
@@ -26,26 +25,32 @@ export {
 	type AgentScope,
 	type AgentSource,
 	DEFAULT_AGENT_SCOPE,
+	projectAgentsAllowed,
 } from "../lib/agent-config.ts";
 
 export interface AgentDiscoveryResult {
 	agents: AgentConfig[];
 	projectAgentsDir: string | null;
+	/** "<path>: <message>" for each agent file that could not be parsed. */
+	warnings: string[];
+	/** Project agents not loaded because `loadProject` was false. */
+	skippedProjectAgents: string[];
 }
 
 export function getUserAgentsDir(): string {
 	return path.join(getAgentDir(), "agents");
 }
 
-export function discoverAgents(cwd: string, scope: AgentScope): AgentDiscoveryResult {
+/** `loadProject: false` leaves the project's agents out (see projectAgentsAllowed). */
+export function discoverAgents(cwd: string, scope: AgentScope, opts: { loadProject: boolean }): AgentDiscoveryResult {
 	const projectAgentsDir = findNearestProjectAgentsDir(cwd, CONFIG_DIR_NAME);
-
-	const sources = {
-		package: scope === "project" ? [] : loadAgentsFromDir(PACKAGE_AGENTS_DIR, "package", parseFrontmatter),
-		user: scope === "project" ? [] : loadAgentsFromDir(getUserAgentsDir(), "user", parseFrontmatter),
-		project: scope === "user" || !projectAgentsDir ? [] : loadAgentsFromDir(projectAgentsDir, "project", parseFrontmatter),
-	};
-	return { agents: mergeAgents(sources, scope), projectAgentsDir };
+	const collected = collectAgents({
+		dirs: { package: PACKAGE_AGENTS_DIR, user: getUserAgentsDir(), project: projectAgentsDir },
+		scope,
+		parseFrontmatter,
+		loadProject: opts.loadProject,
+	});
+	return { ...collected, projectAgentsDir };
 }
 
 export function formatAgentList(agents: AgentConfig[], maxItems: number): { text: string; remaining: number } {

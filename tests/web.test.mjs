@@ -4,7 +4,7 @@
  * extensions/web.ts calls.
  */
 
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, mkdirSync, existsSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -18,7 +18,7 @@ import {
   saveTavilyKey,
   tavilyKeyFile,
 } from "../extensions/lib/web/tavily.ts";
-import { runFetch, runSearch, runVerify, runWatch, WebInputError } from "../extensions/lib/web/tools.ts";
+import { runFetch, runSearch, runVerify, runWatch, watchName, WebInputError } from "../extensions/lib/web/tools.ts";
 
 const KEY = "tvly-test";
 
@@ -85,6 +85,29 @@ describe("Tavily key", () => {
     assert.equal(statSync(join(dir, "superpowers")).mode & 0o777, 0o700);
   });
 
+  it("an empty quoted key in the file is a configuration error, not an empty Bearer token", () => {
+    const file = tavilyKeyFile(dir);
+    mkdirSync(join(dir, "superpowers"), { recursive: true });
+    for (const v of ['""', "''", '"  "']) {
+      writeFileSync(file, `TAVILY_API_KEY=${v}\n`);
+      assert.throws(() => resolveTavilyKey({}, file), WebConfigError, v);
+    }
+    writeFileSync(file, `TAVILY_API_KEY=""\nTAVILY_API_KEY="tvly-second"\n`);
+    assert.equal(resolveTavilyKey({}, file), "tvly-second");
+  });
+
+  it("saveTavilyKey replaces an existing, looser file atomically (temp file + rename)", () => {
+    const file = tavilyKeyFile(dir);
+    mkdirSync(join(dir, "superpowers"), { recursive: true });
+    writeFileSync(file, "TAVILY_API_KEY=tvly-old\n", { mode: 0o644 });
+    const before = statSync(file).ino;
+    saveTavilyKey(file, "tvly-rotated");
+    assert.notEqual(statSync(file).ino, before, "the key must land in a new file, never in the old 0644 one");
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    assert.equal(resolveTavilyKey({}, file), "tvly-rotated");
+    assert.deepEqual(readdirSync(join(dir, "superpowers")), ["tavily.env"]);
+  });
+
   it("rejects keys that are not Tavily keys", () => {
     assert.throws(() => saveTavilyKey(tavilyKeyFile(dir), "sk-something"), WebConfigError);
   });
@@ -95,6 +118,36 @@ describe("Tavily client", () => {
     const { client, calls } = fakeTavily(searchRoute());
     await client.search({ query: "q" });
     assert.equal(calls[0].headers.Authorization, `Bearer ${KEY}`);
+  });
+
+  const rawClient = (respond) =>
+    createTavilyClient({ apiKey: KEY, fetch: async () => respond() });
+  const okText = (text) => ({ ok: true, status: 200, json: async () => JSON.parse(text), text: async () => text });
+
+  for (const [label, body] of [["HTML", "<html><body>Captive portal</body></html>"], ["empty", ""], ["null", "null"], ["a JSON array", "[1,2]"], ["a JSON string", '"hi"']]) {
+    it(`a 200 with ${label} body raises a TavilyError naming the endpoint and quoting the body`, async () => {
+      const client = rawClient(() => okText(body));
+      await assert.rejects(client.search({ query: "q" }), (e) =>
+        e instanceof TavilyError && e.status === 200 && e.message === `Tavily search returned an invalid response (HTTP 200): ${body.slice(0, 200)}` && !/API error/.test(e.message));
+    });
+  }
+
+  it("a 200 whose body cannot be read is not reported as an API error", async () => {
+    const client = rawClient(() => ({ ok: true, status: 200, text: async () => { throw new Error("socket hang up"); } }));
+    await assert.rejects(client.search({ query: "q" }), (e) =>
+      e instanceof TavilyError && e.status === 200 && e.message === "Tavily search request failed while reading the response (HTTP 200): socket hang up");
+  });
+
+  it("quotes at most the first 200 characters of an invalid body", async () => {
+    const body = "<html>" + "x".repeat(500);
+    const client = rawClient(() => okText(body));
+    await assert.rejects(client.extract({ urls: ["u"] }), (e) =>
+      e instanceof TavilyError && /Tavily extract/.test(e.message) && e.message.includes(body.slice(0, 200)) && !e.message.includes(body.slice(0, 201)));
+  });
+
+  it("a failed body read is a TavilyError naming the endpoint", async () => {
+    const client = rawClient(() => ({ ok: true, status: 200, json: async () => { throw new Error("timeout"); }, text: async () => { throw new Error("timeout"); } }));
+    await assert.rejects(client.search({ query: "q" }), (e) => e instanceof TavilyError && /Tavily search/.test(e.message) && /timeout/.test(e.message));
   });
 
   it("turns HTTP errors into TavilyError with status and message", async () => {
@@ -239,8 +292,163 @@ describe("web_watch", () => {
   it("derives a safe name from the query and rejects unsafe ones", async () => {
     const stateDir = join(dir, "watch");
     const t = fakeTavily(searchRoute());
-    await runWatch(t.client, { query: "AI Act / news!" }, { stateDir, now: () => new Date() });
-    assert.ok(existsSync(join(stateDir, "ai-act-news.json")));
+    const { details } = await runWatch(t.client, { query: "AI Act / news!" }, { stateDir, now: () => new Date() });
+    assert.match(details.name, /^ai-act-news-[0-9a-f]{8}$/);
+    assert.ok(existsSync(join(stateDir, `${details.name}.json`)));
     await assert.rejects(runWatch(t.client, { query: "x", name: "../evil" }, { stateDir, now: () => new Date() }), WebInputError);
+  });
+
+  it("derived names carry a hash of the normalised query, so different queries never share a baseline", () => {
+    const names = ["Новости Молдовы", "日本のニュース", "x".repeat(70) + " one", "x".repeat(70) + " two"].map((q) => watchName(q));
+    assert.equal(new Set(names).size, names.length, names.join(" "));
+    for (const n of names) assert.match(n, /^[A-Za-z0-9][A-Za-z0-9._-]*$/);
+    assert.match(names[0], /^watch-[0-9a-f]{8}$/);
+    // The same query, differently spaced or cased, keeps its name.
+    assert.equal(watchName("  AI   act news "), watchName("ai act NEWS"));
+    // An explicit name is used as given.
+    assert.equal(watchName("anything", "mine"), "mine");
+  });
+
+  for (const [label, content] of [["truncated JSON", '{"name":"w","query":"topic","seen":{"https://a'], ["{}", "{}"], ["seen missing", '{"name":"w","query":"topic","lastRun":"x"}'], ["an array", "[]"]]) {
+    it(`moves a state file holding ${label} aside and says so, instead of re-baselining silently or throwing`, async () => {
+      const stateDir = join(dir, "watch");
+      mkdirSync(stateDir, { recursive: true });
+      writeFileSync(join(stateDir, "w.json"), content);
+      const t = fakeTavily(searchRoute([result(1)]));
+      const out = await runWatch(t.client, { query: "topic", name: "w" }, { stateDir, now: now("2026-01-02T03:04:05Z") });
+      assert.equal(out.details.baseline, true);
+      const aside = "w.json.corrupt-2026-01-02T03-04-05.000Z";
+      assert.equal(readFileSync(join(stateDir, aside), "utf8"), content);
+      assert.match(out.text, /could not be read/i);
+      assert.ok(out.text.includes(aside), out.text);
+      assert.equal(JSON.parse(readFileSync(join(stateDir, "w.json"), "utf8")).query, "topic");
+    });
+  }
+
+  it("treats only a missing file as a first run; other read errors are raised", async () => {
+    const stateDir = join(dir, "watch");
+    mkdirSync(join(stateDir, "w.json"), { recursive: true }); // EISDIR
+    const t = fakeTavily(searchRoute([result(1)]));
+    await assert.rejects(runWatch(t.client, { query: "topic", name: "w" }, { stateDir, now: () => new Date() }), /w\.json/);
+    assert.equal(t.calls.length, 0);
+  });
+
+  it("writes the state atomically and leaves no temp file behind", async () => {
+    const stateDir = join(dir, "watch");
+    const t = fakeTavily(searchRoute([result(1)]));
+    await runWatch(t.client, { query: "topic", name: "w" }, { stateDir, now: () => new Date() });
+    // A pre-existing, longer file must be replaced whole, not overwritten in place.
+    const file = join(stateDir, "w.json");
+    const padded = JSON.parse(readFileSync(file, "utf8"));
+    padded.seen = { ...padded.seen, ...Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`https://old${i}`, "x"])) };
+    writeFileSync(file, JSON.stringify(padded, null, 2) + " ".repeat(5000));
+    const inode = statSync(file).ino;
+    await runWatch(t.client, { query: "topic", name: "w" }, { stateDir, now: () => new Date() });
+    assert.notEqual(statSync(file).ino, inode, "state must be written to a new file and renamed into place");
+    assert.ok(JSON.parse(readFileSync(file, "utf8")).seen["https://old49"]);
+    assert.ok(!readFileSync(file, "utf8").endsWith(" "));
+    assert.deepEqual(readdirSync(stateDir), ["w.json"]);
+  });
+
+  it("migrates a legacy derived-name file holding the same query and runs a normal follow-up", async () => {
+    const stateDir = join(dir, "watch");
+    mkdirSync(stateDir, { recursive: true });
+    const legacy = { name: "ai-act-news", query: "AI Act news", created: "2026-01-01T00:00:00.000Z", lastRun: "2026-01-01T00:00:00.000Z", seen: { "https://site1.example/page1": "2026-01-01T00:00:00.000Z" } };
+    writeFileSync(join(stateDir, "ai-act-news.json"), JSON.stringify(legacy));
+    const t = fakeTavily(searchRoute([result(1), result(2)]));
+    const out = await runWatch(t.client, { query: "AI Act news" }, { stateDir, now: now("2026-01-02T00:00:00Z") });
+    assert.equal(out.details.baseline, false);
+    assert.match(out.text, /1 new source since 2026-01-01/);
+    assert.match(out.text, /site2\.example/);
+    assert.ok(!existsSync(join(stateDir, "ai-act-news.json")));
+    const stored = JSON.parse(readFileSync(join(stateDir, `${watchName("AI Act news")}.json`), "utf8"));
+    assert.deepEqual(Object.keys(stored.seen).sort(), ["https://site1.example/page1", "https://site2.example/page2"]);
+    assert.equal(stored.created, "2026-01-01T00:00:00.000Z");
+  });
+
+  it("leaves a legacy derived-name file holding a different query untouched and records a baseline", async () => {
+    const stateDir = join(dir, "watch");
+    mkdirSync(stateDir, { recursive: true });
+    const content = JSON.stringify({ name: "watch", query: "Новости Молдовы", created: "x", lastRun: "x", seen: { "https://a": "x" } });
+    writeFileSync(join(stateDir, "watch.json"), content);
+    const t = fakeTavily(searchRoute([result(1)]));
+    const out = await runWatch(t.client, { query: "日本のニュース" }, { stateDir, now: () => new Date() });
+    assert.equal(out.details.baseline, true);
+    assert.equal(readFileSync(join(stateDir, "watch.json"), "utf8"), content);
+  });
+
+  it("concurrent calls with the same name are serialised, so every URL lands in seen", async () => {
+    const stateDir = join(dir, "watch");
+    let n = 0;
+    const t = fakeTavily({ search: async () => { const i = ++n; await new Promise((r) => setTimeout(r, i === 1 ? 30 : 0)); return { results: [result(i)] }; } });
+    const env = { stateDir, now: () => new Date() };
+    const [a, b] = await Promise.all([runWatch(t.client, { query: "topic", name: "w" }, env), runWatch(t.client, { query: "topic", name: "w" }, env)]);
+    assert.equal(a.details.baseline, true);
+    assert.equal(b.details.baseline, false);
+    assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(stateDir, "w.json"), "utf8")).seen).sort(), ["https://site1.example/page1", "https://site2.example/page2"]);
+  });
+
+  it("a failed call does not block later calls on the same watch", async () => {
+    const stateDir = join(dir, "watch");
+    let n = 0;
+    const t = fakeTavily({ search: () => (++n === 1 ? { __status: 500, body: { error: "boom" } } : { results: [result(1)] }) });
+    const env = { stateDir, now: () => new Date() };
+    const [a, b] = await Promise.allSettled([runWatch(t.client, { query: "topic", name: "w" }, env), runWatch(t.client, { query: "topic", name: "w" }, env)]);
+    assert.equal(a.status, "rejected");
+    assert.equal(b.status, "fulfilled");
+  });
+
+  it("a corrupt state file that cannot be moved aside fails before any Tavily call, naming the file", async () => {
+    const stateDir = join(dir, "watch");
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(join(stateDir, "w.json"), "{ broken");
+    chmodSync(stateDir, 0o555);
+    try {
+      const t = fakeTavily(searchRoute([result(1)]));
+      await assert.rejects(runWatch(t.client, { query: "topic", name: "w" }, { stateDir, now: () => new Date() }), /w\.json/);
+      assert.equal(t.calls.length, 0, "no credits may be spent when the corrupt file cannot be moved");
+    } finally {
+      chmodSync(stateDir, 0o755);
+    }
+  });
+
+  it("a call still waiting in the queue honours its abort signal and leaves the queue healthy", async () => {
+    const stateDir = join(dir, "watch");
+    let release;
+    const gate = new Promise((r) => (release = r));
+    let n = 0;
+    const t = fakeTavily({ search: async () => { const i = ++n; if (i === 1) await gate; return { results: [result(i)] }; } });
+    const env = { stateDir, now: () => new Date() };
+    const first = runWatch(t.client, { query: "topic", name: "w" }, env);
+    const ac = new AbortController();
+    const waiting = runWatch(t.client, { query: "topic", name: "w" }, env, ac.signal);
+    await new Promise((r) => setTimeout(r, 10));
+    ac.abort();
+    await assert.rejects(waiting, (err) => err.name === "AbortError");
+    release();
+    assert.equal((await first).details.baseline, true);
+    assert.equal(t.calls.length, 1, "the aborted call must not run");
+    const later = await runWatch(t.client, { query: "topic", name: "w" }, env);
+    assert.equal(later.details.baseline, false);
+    assert.equal(t.calls.length, 2);
+  });
+
+  it("a different query under an existing name starts a fresh baseline and says so", async () => {
+    const stateDir = join(dir, "watch");
+    let t = fakeTavily(searchRoute([result(1)]));
+    await runWatch(t.client, { query: "first topic", name: "shared" }, { stateDir, now: now("2026-01-01T00:00:00Z") });
+    t = fakeTavily(searchRoute([result(1), result(2)]));
+    const out = await runWatch(t.client, { query: "second topic", name: "shared" }, { stateDir, now: now("2026-01-02T00:00:00Z") });
+    assert.equal(out.details.baseline, true);
+    assert.match(out.text, /query changed/i);
+    assert.match(out.text, /first topic/);
+    assert.match(out.text, /baseline — 2 sources/);
+    const stored = JSON.parse(readFileSync(join(stateDir, "shared.json"), "utf8"));
+    assert.equal(stored.query, "second topic");
+    assert.deepEqual(Object.keys(stored.seen).sort(), ["https://site1.example/page1", "https://site2.example/page2"]);
+    assert.equal(stored.created, "2026-01-02T00:00:00.000Z");
+    const aside = "shared.json.query-changed-2026-01-02T00-00-00.000Z";
+    assert.equal(JSON.parse(readFileSync(join(stateDir, aside), "utf8")).query, "first topic");
+    assert.ok(out.text.includes(aside), out.text);
   });
 });

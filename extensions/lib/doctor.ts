@@ -5,6 +5,9 @@
  * No runtime imports from Pi, so the tests exercise this exact code.
  */
 
+import { existsSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+
 /** The oldest Pi this package supports. */
 export const MIN_PI_VERSION = "1.8.0";
 
@@ -29,6 +32,8 @@ export interface DoctorInput {
 	/** Bootstrap section text, or null when using-superpowers cannot be read. */
 	bootstrap: string | null;
 	skillNames: string[];
+	/** Why the package's skills directory could not be listed (e.g. a partial install). */
+	skillsError?: string;
 	activeTools: string[];
 	tiers: Partial<Record<"cheap" | "mid" | "top", string>>;
 	settingsError?: string;
@@ -40,6 +45,15 @@ export interface DoctorInput {
 	sessionModel?: string;
 	/** Subagent prompt mode from subagents.json, and whether PI_SUBAGENT_PROMPT_MODE=lean overrides it. */
 	promptMode?: { default: "full" | "lean"; byModel: Record<string, "full" | "lean">; envLean: boolean };
+}
+
+/** Skill directories (those holding a SKILL.md) under `dir`, sorted. Never throws: a missing directory is reported. */
+export function listPackageSkills(dir: string): { names: string[]; error?: string } {
+	try {
+		return { names: readdirSync(dir).filter((d) => existsSync(join(dir, d, "SKILL.md"))).sort() };
+	} catch (err) {
+		return { names: [], error: `${dir}: ${(err as Error).message}` };
+	}
 }
 
 const PACKAGE_TOOLS = ["subagent", "todo", "ask_user", "web_search", "web_fetch", "web_verify", "web_watch"] as const;
@@ -66,7 +80,8 @@ export function buildDoctorReport(input: DoctorInput): { lines: string[]; proble
 	else fail("bootstrap missing: skills/using-superpowers/SKILL.md cannot be read — reinstall the package");
 
 	const n = input.skillNames.length;
-	if (n > 0 && input.skillNames.includes("using-superpowers")) ok(`${n} skills: ${input.skillNames.join(", ")}`);
+	if (input.skillsError) fail(`skills directory cannot be read: ${input.skillsError} — reinstall the package`);
+	else if (n > 0 && input.skillNames.includes("using-superpowers")) ok(`${n} skills: ${input.skillNames.join(", ")}`);
 	else fail(`skills not found in the package (${n})`);
 
 	const inactive = PACKAGE_TOOLS.filter((t) => !input.activeTools.includes(t));

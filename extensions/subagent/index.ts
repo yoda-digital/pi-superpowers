@@ -36,7 +36,10 @@ import { CHILD_ENV } from "../lib/bootstrap.ts";
 import {
 	buildChildArgs,
 	buildChildTask,
+	capText,
 	ChildEventCollector,
+	failureLabel,
+	failureText,
 	type ChildUsage,
 	type ChildUsageRecord,
 	type DisplayItem,
@@ -59,13 +62,16 @@ import {
 } from "../lib/subagent-config.ts";
 import {
 	buildSubagentRecap,
+	childProjectTrusted,
+	childResumeRefusal,
+	resumeAgentMissingMessage,
 	childSessionDir,
 	collectResumableChildren,
 	findChildSession,
 	findChildSessionFile,
 	isDirectory,
-	isPathInside,
 	pruneChildSessions,
+	runPool,
 	settleChildRun,
 	recordChildStart,
 	touchDir,
@@ -80,7 +86,9 @@ import {
 	DEFAULT_AGENT_SCOPE,
 	discoverAgents,
 	getUserAgentsDir,
+	projectAgentsAllowed,
 } from "./agents.ts";
+import { agentDiscoveryNotes } from "../lib/agent-config.ts";
 
 /** Loaded into children that use web tools; they run with --no-extensions. */
 const WEB_EXTENSION_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "web.ts");
@@ -171,13 +179,6 @@ function formatToolCall(
 	}
 }
 
-function capText(text: string, cap: number): string {
-	if (Buffer.byteLength(text, "utf8") <= cap) return text;
-	let truncated = text.slice(0, cap);
-	while (Buffer.byteLength(truncated, "utf8") > cap) truncated = truncated.slice(0, -1);
-	return truncated;
-}
-
 // ---------------------------------------------------------------------------
 // Results
 // ---------------------------------------------------------------------------
@@ -202,6 +203,8 @@ interface SingleResult {
 	errorMessage?: string;
 	spawnError?: string;
 	timedOut?: boolean;
+	/** Signal that ended the child (e.g. SIGKILL from the OOM killer), if any. */
+	exitSignal?: string;
 	step?: number;
 	items: DisplayItem[];
 	output: string;
@@ -238,12 +241,6 @@ function isFailedResult(result: SingleResult): boolean {
 	);
 }
 
-function failureText(result: SingleResult): string {
-	if (result.spawnError) return `could not start the child process: ${result.spawnError}`;
-	if (result.timedOut) return `timed out${result.output ? `; partial output:\n\n${result.output}` : ""}`;
-	return result.errorMessage || result.stderr.trim() || result.output || "(no output)";
-}
-
 /** Footer the parent model reads: how to continue this child, and what ran. */
 function resultFooter(r: SingleResult): string {
 	const facts = [r.agent, r.model, formatUsageStats({ turns: r.usage.turns, input: r.usage.input, output: r.usage.output })]
@@ -266,27 +263,6 @@ function totalUsage(results: SingleResult[]) {
 		t.turns += r.usage.turns;
 	}
 	return t;
-}
-
-async function mapWithConcurrencyLimit<TIn, TOut>(
-	items: TIn[],
-	concurrency: number,
-	fn: (item: TIn, index: number) => Promise<TOut>,
-	signal?: AbortSignal,
-): Promise<TOut[]> {
-	if (items.length === 0) return [];
-	const limit = Math.max(1, Math.min(concurrency, items.length));
-	const results: TOut[] = new Array(items.length) as TOut[];
-	let nextIndex = 0;
-	const workers = new Array(limit).fill(null).map(async () => {
-		while (!signal?.aborted) {
-			const current = nextIndex++;
-			if (current >= items.length) return;
-			results[current] = await fn(items[current], current);
-		}
-	});
-	await Promise.all(workers);
-	return results;
 }
 
 async function writePromptToTempFile(agentName: string, prompt: string): Promise<{ dir: string; filePath: string }> {
@@ -416,7 +392,7 @@ async function runChild(dc: DispatchContext, req: ChildRequest, onUpdate?: OnRes
 			promptMode,
 			session: { dir: sessionDir, id: sessionId },
 			// The parent's trust covers its own project, not a directory elsewhere that the model named.
-			projectTrusted: dc.projectTrusted && isPathInside(cwd, dc.cwd),
+			projectTrusted: childProjectTrusted(dc.projectTrusted, cwd, dc.cwd),
 			systemPromptFile: tmp?.filePath,
 			webExtensionPath: WEB_EXTENSION_PATH,
 		});
@@ -459,6 +435,7 @@ async function runChild(dc: DispatchContext, req: ChildRequest, onUpdate?: OnRes
 		result.stderr = outcome.stderr.slice(-4000);
 		result.spawnError = outcome.spawnError;
 		result.timedOut = outcome.timedOut;
+		result.exitSignal = outcome.exitSignal ?? undefined;
 		result.sessionFile = findChildSessionFile(sessionDir, sessionId);
 		if (outcome.aborted) throw new Error("Subagent was aborted");
 		return result;
@@ -616,9 +593,11 @@ export default function (pi: ExtensionAPI) {
 					}
 				},
 			};
-			const discovery = discoverAgents(ctx.cwd, agentScope);
+			// Headless in an untrusted project nobody can approve repo-controlled agents, so they are not loaded.
+			const loadProject = projectAgentsAllowed({ hasUI: ctx.hasUI, projectTrusted: ctx.isProjectTrusted() });
+			const discovery = discoverAgents(ctx.cwd, agentScope, { loadProject });
 			const agents = discovery.agents;
-			const warning = settingsResultPrefix(loadedSettings);
+			const warning = settingsResultPrefix(loadedSettings) + agentDiscoveryNotes(discovery);
 
 			const hasChain = (params.chain?.length ?? 0) > 0;
 			const hasTasks = (params.tasks?.length ?? 0) > 0;
@@ -675,13 +654,16 @@ export default function (pi: ExtensionAPI) {
 			if (hasResume && params.resume) {
 				const found = findChildSession(sessionsRoot(), childSessionDir(sessionsRoot(), dc.parentSessionId), params.resume);
 				if (!found) return done(`No subagent with id "${params.resume}" to resume. Dispatch a fresh one instead.`, [], true);
-				const agent = discoverAgents(ctx.cwd, "both").agents.find((a) => a.name === found.meta.agent);
+				const noSession = childResumeRefusal(found, { running: runningChildren.has(found.meta.id) });
+				if (noSession) return done(noSession, [], true);
+				const agent = discoverAgents(ctx.cwd, "both", { loadProject }).agents.find((a) => a.name === found.meta.agent);
 				if (!agent) {
-					return done(
-						`Cannot resume ${found.meta.id}: its agent "${found.meta.agent}" no longer exists. Dispatch a fresh subagent instead (available agents: ${availableList()}).`,
-						[],
-						true,
-					);
+					const projectAgentHidden =
+						!loadProject &&
+						discoverAgents(ctx.cwd, "project", { loadProject: true }).agents.some(
+							(a) => a.name === found.meta.agent && a.source === "project",
+						);
+					return done(resumeAgentMissingMessage(found.meta, { projectAgentHidden, available: availableList() }), [], true);
 				}
 				resumeTarget = { found, agent };
 			}
@@ -763,7 +745,7 @@ export default function (pi: ExtensionAPI) {
 						details: makeDetails([...allResults]),
 					});
 				};
-				const results = await mapWithConcurrencyLimit(tasks, settings.concurrency, async (t, index) => {
+				const results = await runPool(tasks, settings.concurrency, async (t, index) => {
 					const result = await runChild(
 						dc,
 						{ agent: findAgent(t.agent) as AgentConfig, task: t.task, cwd: t.cwd, model: t.model ?? params.model, thinking: t.thinking ?? params.thinking },
@@ -775,12 +757,26 @@ export default function (pi: ExtensionAPI) {
 					allResults[index] = result;
 					emitParallelUpdate();
 					return result;
-				}, signal);
+				}, {
+					signal,
+					// This task could not run (e.g. its prompt or session file could not be written): it fails alone.
+					onError: (err, t, index) => {
+						const failed: SingleResult = {
+							...placeholderResult(t.agent, t.task),
+							agentSource: findAgent(t.agent)?.source ?? "unknown",
+							exitCode: 1,
+							errorMessage: `could not run the subagent: ${err instanceof Error ? err.message : String(err)}`,
+						};
+						allResults[index] = failed;
+						emitParallelUpdate();
+						return failed;
+					},
+				});
 				const successCount = results.filter((r) => !isFailedResult(r)).length;
 				const summaries = results.map((r) => {
 					const failed = isFailedResult(r);
 					const body = failed ? failureText(r) : r.output || "(no output)";
-					const status = failed ? `failed${r.stopReason && r.stopReason !== "stop" ? ` (${r.stopReason})` : ""}` : "completed";
+					const status = failed ? (failureLabel(r) === "failed" ? "failed" : `failed (${failureLabel(r)})`) : "completed";
 					return `### [${r.agent}] ${status}\n\n${body}\n\n${resultFooter(r)}`;
 				});
 				return done(`Parallel: ${successCount}/${results.length} succeeded\n\n${summaries.join("\n\n---\n\n")}`, results);
@@ -793,7 +789,7 @@ export default function (pi: ExtensionAPI) {
 				(partial) => onUpdate?.({ content: [{ type: "text", text: partial.output || "(running...)" }], details: makeDetails([partial]) }),
 			);
 			if (isFailedResult(result)) {
-				return done(`Agent ${result.stopReason || "failed"}: ${failureText(result)}\n\n${resultFooter(result)}`, [result], true);
+				return done(`Agent ${failureLabel(result)}: ${failureText(result)}\n\n${resultFooter(result)}`, [result], true);
 			}
 			return done(`${result.output || "(no output)"}\n\n${resultFooter(result)}`, [result]);
 		},

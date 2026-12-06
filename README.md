@@ -4,7 +4,7 @@
 
 Superpowers is a set of skills that makes a coding agent work like a careful engineer: brainstorm before building, write a plan, test first, debug from the root cause, get reviewed, verify before claiming it's done. Upstream ships a small Pi extension that loads the skills. That's enough to read them, but not enough to run the workflows at full strength. The skills expect subagents they can resume, a model choice per dispatch, a todo list, and a bootstrap that stays put for the whole session. This package provides all of that natively in Pi, and it's tuned to work on local models as well as hosted ones.
 
-Version 2.4.1 vendors Superpowers v7.0.2 (pinned in `UPSTREAM.json`). It requires Pi >= 1.8.0 and Node.js 22.19 or newer. See [CHANGELOG.md](CHANGELOG.md).
+Version 2.4.2 vendors Superpowers v7.0.2 (pinned in `UPSTREAM.json`). It requires Pi >= 1.8.0 and Node.js 22.19 or newer. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Quick start
 
@@ -144,11 +144,11 @@ Each child is a separate process: `pi --mode json -p --no-extensions --no-skills
 What a child can do is narrower than what its parent can do:
 
 - It gets the project's AGENTS.md or CLAUDE.md, unless its agent sets `contextFiles: false`.
-- It inherits the parent's project trust (`--approve` or `--no-approve`), but only when its working directory is inside the parent's project. Anywhere else it runs with `--no-approve`.
+- It inherits the parent's project trust (`--approve` or `--no-approve`), but only when its working directory is inside the parent's project once symlinks are resolved (a symlink in the project that points elsewhere doesn't count). Anywhere else it runs with `--no-approve`.
 - It only has the tools its agent lists, and never the `subagent` tool, so subagents can't spawn subagents.
 - If its agent lists a `web_*` tool or allows all tools, the web extension is loaded into it explicitly.
 
-Every result ends with a footer naming the child's id, model and token usage, plus the exact call to resume it. The children's usage counts toward your session totals. The parent session stores a summary of each child (final answer, a capped list of tool calls, usage) and leaves the full transcript in the child's own session file.
+Every result ends with a footer naming the child's id, model and token usage, plus the exact call to resume it. The children's usage counts toward your session totals. The parent session stores a summary of each child (final answer, a capped list of tool calls, usage) and leaves the full transcript in the child's own session file. A final answer over 50 KiB is cut and ends with `…[truncated N bytes]`, so neither you nor the next chain step mistakes it for the whole answer.
 
 Resume reopens a child's session with the same agent, model and working directory and sends `task` as its next message. Subagent-driven development needs this: in fix rounds 1 to 3, the review findings go back to the same implementer, which still has its context. You can resume a child after `/new` or a restart. You can't resume one that's still running. Child sessions belonging to a parent that hasn't dispatched or resumed anything for `sessionRetentionDays` are deleted when a session starts.
 
@@ -171,7 +171,7 @@ A child that runs longer than `timeoutMinutes` gets SIGTERM, then SIGKILL, and i
 }
 ```
 
-Without the file you get no tiers (everything runs on the session model), 4 children at once, at most 8 tasks per parallel call, a 60-minute timeout, 14 days of retention and the `full` prompt mode for every model (see [Lean prompts for local models](#lean-prompts-for-local-models)). A timeout of 0 turns it off, and 0 days keeps child sessions forever. `/subagent-models` writes the tiers for you from the models Pi knows about. If you run one local model server, set `concurrency` to the number of requests it really serves in parallel. Extra children just wait in its queue.
+Without the file you get no tiers (everything runs on the session model), 4 children at once, at most 8 tasks per parallel call, a 60-minute timeout, 14 days of retention and the `full` prompt mode for every model (see [Lean prompts for local models](#lean-prompts-for-local-models)). A timeout of 0 turns it off; the longest timeout is 35791 minutes (about 24.8 days, the most a Node timer can hold), and a larger value is clamped to it. 0 days keeps child sessions forever. A numeric setting that isn't a whole number in range (`"2"`, `0` for `concurrency`, `0.5` minutes) falls back to its default, and the subagent result starts with a warning that names it. `/subagent-models` writes the tiers for you from the models Pi knows about. If you run one local model server, set `concurrency` to the number of requests it really serves in parallel. Extra children just wait in its queue.
 
 ### Agent definitions
 
@@ -198,7 +198,7 @@ contextFiles: false                 # optional; keeps AGENTS.md/CLAUDE.md out of
 The agent's instructions. They're appended to the child's system prompt.
 ```
 
-By default (`agentScope: "both"`) the tool searches all three places. `"user"` limits it to package and user agents, and `"project"` limits it to project agents. In a project you haven't trusted, the tool asks you before it runs a project-local agent, and before it resumes one. It can only ask in an interactive session. In print or JSON mode it runs them without asking.
+By default (`agentScope: "both"`) the tool searches all three places. `"user"` limits it to package and user agents, and `"project"` limits it to project agents. In a project you haven't trusted, the tool asks you before it runs a project-local agent, and before it resumes one. It can only ask in an interactive session. In print or JSON mode, in a project you haven't trusted, project agents aren't loaded at all, so they can't replace a package or user agent of the same name; the result says which ones were skipped. An agent file whose frontmatter doesn't parse is skipped too, and the result names the file and the error.
 
 ### Lean prompts for local models
 
@@ -237,7 +237,7 @@ The web tools call the [Tavily API](https://docs.tavily.com). The free tier is e
 | `web_search` | `query`, or 2 to 5 `queries` run in parallel and merged by URL. Options: `topic` (`general`, `news`, `finance`), `since`, `depth`, `max_results`, `include_answer`, `include_domains`, `exclude_domains`, `extract_top` (also read the top 1 to 5 pages), `max_chars` | 1 per query, 2 with `depth: "advanced"`, plus extraction |
 | `web_fetch` | Reads 1 to 20 `urls`. With `intent`, returns the parts of each page that matter for it. | 1 per 5 pages, 2 when advanced |
 | `web_verify` | Evidence and sources for a `claim`, and for a `counter` claim if you give one | 1 per side |
-| `web_watch` | The first call records a baseline under `name`, and later calls return only new sources. It's the one web tool that writes something: its state in `~/.pi/agent/superpowers/web-watch/<name>.json` (delete the file to reset). | 1 per call |
+| `web_watch` | The first call records a baseline under `name`, and later calls return only new sources. Without `name`, the name is a slug of the query plus a short hash of it, so different queries never share a baseline. Calling an existing `name` with a different query moves the old state aside to `<name>.json.query-changed-<timestamp>`, starts a new baseline, and says so. It's the one web tool that writes something: its state in `~/.pi/agent/superpowers/web-watch/<name>.json` (delete the file to reset). A state file that cannot be parsed is moved aside to `<name>.json.corrupt-<timestamp>` and a new baseline is started, and the output says so. If a state file cannot be moved aside, the call fails before searching, so no credit is spent. Calls on one watch are serialised within one Pi process only; two Pi processes running the same watch at once can still race. | 1 per call |
 
 Long results are cut to Pi's output limits, and the full text is saved to a temp file whose path is in the result.
 
@@ -249,7 +249,7 @@ bash scripts/sync-upstream.sh v7.1.0     # move to another tag or commit
 npm run check-upstream                   # verify skills/ matches the pinned ref; writes nothing
 ```
 
-The script swaps `skills/` for upstream's tree at that ref, copies `references/*.md` into `skills/using-superpowers/references/`, and records the ref and commit in `UPSTREAM.json`. Nothing Pi-specific lives inside `skills/`, so a sync never needs a merge. After one, read upstream's release notes for anything new the skills expect from the harness, and map it in `references/pi-tools.md`. After editing anything in `references/`, run `npm run sync-upstream` so the copy in `skills/` follows; `npm run check-upstream` (also run in CI) exits 1 and names the differing paths when `skills/` and the pinned ref plus overlay disagree, including executable bits.
+The script swaps `skills/` for upstream's tree at that ref, copies `references/*.md` into `skills/using-superpowers/references/`, and records the ref and commit in `UPSTREAM.json`. Nothing Pi-specific lives inside `skills/`, so a sync never needs a merge. After one, read upstream's release notes for anything new the skills expect from the harness, and map it in `references/pi-tools.md`. After editing anything in `references/`, run `npm run sync-upstream` so the copy in `skills/` follows; `npm run check-upstream` (also run in CI) exits 1 and names the differing paths when `skills/` and the pinned ref plus overlay disagree, including executable bits. The script takes `--check` and at most one ref; any other option, or a ref that is not a commit, exits 2 before git or `skills/` is touched.
 
 ## Evals
 
@@ -258,7 +258,7 @@ npm run eval                                              # every case, your def
 node scripts/eval-skills.mjs --case react-todo --runs 3 --model ollama/qwen3:32b
 ```
 
-`scripts/eval-skills.mjs` runs real Pi sessions in throwaway projects, with this package loaded the way you installed it. Each case is graded twice:
+`scripts/eval-skills.mjs` runs real Pi sessions in throwaway projects against this checkout, not an installed copy: it passes `--no-extensions --no-skills`, then `-e` for every `pi.extensions` entry and `--skill` for every `pi.skills` entry in package.json, and prints the package path and version it is testing. `--runs` takes an integer of 1 or more and `--timeout-min` a number above 0 (default 15); anything else exits 2 with a usage line. Each case is graded twice:
 
 - A probe extension records whether every request sent to the model carried the bootstrap. This part doesn't depend on the model.
 - The tool calls must show the right skill's `SKILL.md` being read before the first file change.
@@ -288,7 +288,7 @@ The tests import the real modules in `extensions/lib/` through Node's built-in T
 - the `/superpowers` report and the web tools against a fake Tavily
 - that this README, `references/` and the vendored skills agree with the code
 
-`npm run typecheck` copies `extensions/` to a temporary directory and checks it against the Pi you have installed. It works on a copy because a `node_modules` inside this package would get in the way of how Pi loads it.
+`npm run typecheck` copies `extensions/` to a temporary directory and checks it against the Pi you have installed. It works on a copy because a `node_modules` inside this package would get in the way of how Pi loads it. It prints the Pi version and path it resolved first, and exits 2 when that Pi is older than 1.8.0 (an old global install otherwise fails with errors that look like bugs here); set `PI_PKG` to point it at another install.
 
 CI (`.github/workflows/ci.yml`) runs both on every pull request, every push to `main` and once a week on a schedule. The type check runs against a Pi version matrix: 1.8.0, the supported floor, and the latest Pi from npm, so a breaking change in Pi's API turns it red even when nothing here changed. A separate upstream drift job (`npm run check-upstream`) fails when `skills/` no longer matches what a fresh sync of the pinned Superpowers ref would produce.
 
@@ -303,7 +303,7 @@ CI (`.github/workflows/ci.yml`) runs both on every pull request, every push to `
 - "could not start the child process": the tool runs Pi's own executable (Node plus Pi's script), and only falls back to `pi` on `PATH` as a last resort. The message gives the cause.
 - "subagent settings ignored": `subagents.json` is not valid JSON, so every field falls back to its default and `/subagent-models` refuses to rewrite the file until you fix or delete it. A field with a bad value (say `"byModel": { "x": "Lean" }`) is milder: `/superpowers` shows a `!` line naming it, results carry a one-line warning, that field uses its default, and everything else in the file still applies.
 - A tier is "not configured": map it with `/subagent-models` or in `subagents.json`.
-- "No subagent with id … to resume": the session was pruned or the id is wrong, so dispatch a fresh one. Resume also refuses when the child's agent no longer exists or its working directory is gone.
+- "No subagent with id … to resume": the session was pruned or the id is wrong, so dispatch a fresh one. Resume also refuses when the child's agent no longer exists, its working directory is gone, or it never started (it exited before its first message, for example on an unknown `--model`, so it has no session to continue).
 - The child ignores its instructions: run `/superpowers` and check the subagent prompt mode line. Lean mode, from `promptMode` in `subagents.json` or from `PI_SUBAGENT_PROMPT_MODE=lean`, gives agents only a role line.
 - The child prints raw `<tool_call>` text: that's a local model struggling with a long prompt. Work through the checklist in [Lean prompts for local models](#lean-prompts-for-local-models), then try lean mode for that model.
 - "Unknown agent": agent files go in `~/.pi/agent/agents/` or `.pi/agents/`, end in `.md`, and need `name` and `description` in their frontmatter. Check `agentScope` as well.

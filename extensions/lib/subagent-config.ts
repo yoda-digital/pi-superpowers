@@ -74,36 +74,61 @@ function normalizePromptMode(raw: unknown, problems: string[]): PromptModeSettin
 	const result: PromptModeSettings = { default: "full", byModel: {} };
 	if (raw === undefined) return result;
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-		problems.push('promptMode must be an object like { "default": "full", "byModel": { "provider/id": "lean" } }');
+		problems.push('promptMode must be an object like { "default": "full", "byModel": { "provider/id": "lean" } }, default "full" used');
 		return result;
 	}
 	const obj = raw as Record<string, unknown>;
 	if (obj.default !== undefined) {
 		if (isPromptMode(obj.default)) result.default = obj.default;
-		else problems.push(`promptMode.default ${PROMPT_MODE_VALUES}`);
+		else problems.push(`promptMode.default ${PROMPT_MODE_VALUES}, default "full" used`);
 	}
 	if (obj.byModel !== undefined) {
 		if (!obj.byModel || typeof obj.byModel !== "object" || Array.isArray(obj.byModel)) {
-			problems.push('promptMode.byModel must be an object mapping "provider/id" to "full" or "lean"');
+			problems.push('promptMode.byModel must be an object mapping "provider/id" to "full" or "lean", ignored');
 		} else {
 			for (const [model, mode] of Object.entries(obj.byModel as Record<string, unknown>)) {
 				if (isPromptMode(mode)) result.byModel[model] = mode;
-				else problems.push(`promptMode.byModel[${JSON.stringify(model)}] ${PROMPT_MODE_VALUES}`);
+				else problems.push(`promptMode.byModel[${JSON.stringify(model)}] ${PROMPT_MODE_VALUES}, entry ignored`);
 			}
 		}
 	}
 	return result;
 }
 
-function positiveInt(value: unknown, fallback: number, { allowZero = false } = {}): number {
-	if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
-	const n = Math.floor(value);
-	return n > 0 || (allowZero && n === 0) ? n : fallback;
+/** setTimeout holds at most 2^31-1 ms; Node turns a longer delay into 1 ms, which would kill every child at once. */
+export const MAX_TIMEOUT_MS = 2 ** 31 - 1;
+export const MAX_TIMEOUT_MINUTES = Math.floor(MAX_TIMEOUT_MS / 60_000);
+
+/**
+ * A whole number setting. Absent: the fallback, silently. Anything else that is
+ * not a number >= 1 (or 0 when allowed) is reported and falls back;
+ * each message states its own outcome (default used, or clamped); a value
+ * above `max` is reported and clamped. Fractions above 1 round down.
+ */
+function positiveInt(
+	field: string,
+	value: unknown,
+	fallback: number,
+	problems: string[],
+	{ allowZero = false, max, unit }: { allowZero?: boolean; max?: number; unit?: string } = {},
+): number {
+	if (value === undefined) return fallback;
+	const valid = typeof value === "number" && Number.isFinite(value) && (value >= 1 || (allowZero && value === 0));
+	if (!valid) {
+		problems.push(`${field} must be a whole number ${allowZero ? ">= 0 (0 disables it)" : ">= 1"}, got ${JSON.stringify(value)}, default ${fallback} used`);
+		return fallback;
+	}
+	const n = Math.floor(value as number);
+	if (max !== undefined && n > max) {
+		problems.push(`${field} ${n} is above the maximum, clamped to the maximum (${max}${unit ? ` ${unit}` : ""})`);
+		return max;
+	}
+	return n;
 }
 
 /**
  * Validate a parsed settings object; unknown or malformed fields fall back to defaults.
- * Invalid promptMode parts are also reported through `problems`, one message each.
+ * Invalid numeric fields and promptMode parts are also reported through `problems`, one message each.
  */
 export function normalizeSettings(raw: unknown, problems: string[] = []): SubagentSettings {
 	const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
@@ -115,10 +140,14 @@ export function normalizeSettings(raw: unknown, problems: string[] = []): Subage
 	}
 	return {
 		tiers,
-		concurrency: positiveInt(obj.concurrency, DEFAULT_SETTINGS.concurrency),
-		maxParallelTasks: positiveInt(obj.maxParallelTasks, DEFAULT_SETTINGS.maxParallelTasks),
-		timeoutMinutes: positiveInt(obj.timeoutMinutes, DEFAULT_SETTINGS.timeoutMinutes, { allowZero: true }),
-		sessionRetentionDays: positiveInt(obj.sessionRetentionDays, DEFAULT_SETTINGS.sessionRetentionDays, {
+		concurrency: positiveInt("concurrency", obj.concurrency, DEFAULT_SETTINGS.concurrency, problems),
+		maxParallelTasks: positiveInt("maxParallelTasks", obj.maxParallelTasks, DEFAULT_SETTINGS.maxParallelTasks, problems),
+		timeoutMinutes: positiveInt("timeoutMinutes", obj.timeoutMinutes, DEFAULT_SETTINGS.timeoutMinutes, problems, {
+			allowZero: true,
+			max: MAX_TIMEOUT_MINUTES,
+			unit: "minutes",
+		}),
+		sessionRetentionDays: positiveInt("sessionRetentionDays", obj.sessionRetentionDays, DEFAULT_SETTINGS.sessionRetentionDays, problems, {
 			allowZero: true,
 		}),
 		promptMode: normalizePromptMode(obj.promptMode, problems),
@@ -163,7 +192,7 @@ export function loadSettings(filePath: string): LoadedSettings {
 /** The line put before a subagent result when the settings file had a problem, or "". */
 export function settingsResultPrefix(loaded: LoadedSettings): string {
 	if (loaded.error) return `[warning: subagent settings ignored — ${loaded.error}]\n\n`;
-	if (loaded.warnings?.length) return `[warning: subagent settings: ${loaded.warnings.join("; ")} (default used for those parts)]\n\n`;
+	if (loaded.warnings?.length) return `[warning: subagent settings: ${loaded.warnings.join("; ")}]\n\n`;
 	return "";
 }
 

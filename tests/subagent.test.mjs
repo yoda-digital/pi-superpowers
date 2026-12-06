@@ -7,7 +7,7 @@
  * The runner is driven end to end against tests/fixtures/fake-pi.mjs.
  */
 
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,6 +20,9 @@ import {
   PROMPT_MODE_ENV,
   buildChildArgs,
   buildChildTask,
+  capText,
+  failureLabel,
+  failureText,
   childModelLabel,
   childNeedsWebTools,
   getFinalAnswer,
@@ -32,6 +35,7 @@ import {
 } from "../extensions/lib/subagent-child.ts";
 import {
   DEFAULT_SETTINGS,
+  MAX_TIMEOUT_MINUTES,
   TIERS,
   loadSettings,
   normalizeSettings,
@@ -40,12 +44,16 @@ import {
   subagentModelsRefusal,
 } from "../extensions/lib/subagent-config.ts";
 import {
+  childProjectTrusted,
+  childResumeRefusal,
+  resumeAgentMissingMessage,
   childSessionDir,
   findChildSession,
   findChildSessionFile,
   isDirectory,
   isPathInside,
   pruneChildSessions,
+  runPool,
   settleChildRun,
   recordChildStart,
   touchDir,
@@ -215,6 +223,58 @@ describe("final output", () => {
   });
 });
 
+describe("capText", () => {
+  it("returns text within the cap unchanged", () => {
+    assert.equal(capText("hello", 5), "hello");
+  });
+
+  it("cuts at the byte cap and says how many bytes were dropped", () => {
+    const out = capText("a".repeat(100), 40);
+    assert.equal(out, `${"a".repeat(40)}\n…[truncated 60 bytes]`);
+  });
+
+  it("never splits a multibyte character, and counts the dropped bytes exactly", () => {
+    const text = "語".repeat(20); // 3 bytes each, 60 bytes
+    const out = capText(text, 31);
+    const [kept, marker] = out.split("\n…");
+    assert.equal(kept, "語".repeat(10));
+    assert.ok(!kept.includes("\uFFFD"));
+    assert.equal(marker, "[truncated 30 bytes]");
+  });
+
+  it("is linear on large multibyte text", () => {
+    const text = "語".repeat(51_200);
+    const t0 = performance.now();
+    for (let i = 0; i < 10; i++) capText(text, 50 * 1024);
+    assert.ok(performance.now() - t0 < 200, "10 calls on 150 KB of CJK must be fast");
+  });
+});
+
+describe("failure text", () => {
+  const r = (over) => ({ exitCode: 1, stderr: "", output: "", ...over });
+
+  it("says the child was killed by a signal, with what it had written", () => {
+    const text = failureText(r({ exitSignal: "SIGKILL", stopReason: "toolUse", output: "partial answer" }));
+    assert.match(text, /killed by SIGKILL/);
+    assert.match(text, /partial answer/);
+  });
+
+  it("keeps the existing reasons: spawn error, timeout, error message, stderr", () => {
+    assert.match(failureText(r({ spawnError: "ENOENT" })), /could not start the child process: ENOENT/);
+    assert.match(failureText(r({ timedOut: true, exitSignal: "SIGTERM" })), /^timed out/);
+    assert.equal(failureText(r({ errorMessage: "rate limited", stderr: "x" })), "rate limited");
+    assert.equal(failureText(r({ stderr: " boom \n" })), "boom");
+  });
+
+  it("labels a failure 'failed' unless the model reported error or aborted", () => {
+    assert.equal(failureLabel(r({ stopReason: "toolUse", exitSignal: "SIGKILL" })), "failed");
+    assert.equal(failureLabel(r({ stopReason: "stop" })), "failed");
+    assert.equal(failureLabel(r({})), "failed");
+    assert.equal(failureLabel(r({ stopReason: "error" })), "error");
+    assert.equal(failureLabel(r({ stopReason: "aborted" })), "aborted");
+  });
+});
+
 describe("childModelLabel", () => {
   it("formats provider/model", () => {
     assert.equal(childModelLabel({ provider: "nalyk-ollama", model: "qwen" }), "nalyk-ollama/qwen");
@@ -332,6 +392,51 @@ describe("settings", () => {
     const file = join(scratch, "prompt-mode.json");
     writeFileSync(file, JSON.stringify({ promptMode: { default: "brief" } }));
     assert.match(loadSettings(file).warnings[0], /promptMode\.default/);
+  });
+
+  it("timeoutMinutes: clamped to what setTimeout can hold, with a warning", () => {
+    assert.equal(MAX_TIMEOUT_MINUTES, Math.floor((2 ** 31 - 1) / 60_000));
+    const problems = [];
+    assert.equal(normalizeSettings({ timeoutMinutes: 36000 }, problems).timeoutMinutes, MAX_TIMEOUT_MINUTES);
+    assert.equal(problems.length, 1);
+    assert.match(problems[0], /timeoutMinutes/);
+  });
+
+  it("a clamped timeoutMinutes says it was clamped; the prefix never claims a default for it", () => {
+    const file = join(scratch, "prefix-clamp.json");
+    writeFileSync(file, JSON.stringify({ timeoutMinutes: 36000, concurrency: 0 }));
+    const prefix = settingsResultPrefix(loadSettings(file));
+    assert.match(prefix, new RegExp(`timeoutMinutes 36000[^;]*clamped to the maximum \\(${MAX_TIMEOUT_MINUTES} minutes\\)`));
+    assert.match(prefix, /concurrency[^;]*default 4 used/);
+    assert.doesNotMatch(prefix, /default used for those parts/);
+  });
+
+  it("timeoutMinutes: a value in (0, 1) is invalid, not 'no timeout'", () => {
+    const problems = [];
+    assert.equal(normalizeSettings({ timeoutMinutes: 0.5 }, problems).timeoutMinutes, DEFAULT_SETTINGS.timeoutMinutes);
+    assert.equal(problems.length, 1);
+    assert.match(problems[0], /timeoutMinutes/);
+  });
+
+  it("every invalid numeric setting falls back to its default with a warning; valid ones, and 0 where allowed, do not warn", () => {
+    const problems = [];
+    const s = normalizeSettings({ concurrency: 0, maxParallelTasks: "9", sessionRetentionDays: -1, timeoutMinutes: "60" }, problems);
+    assert.equal(s.concurrency, DEFAULT_SETTINGS.concurrency);
+    assert.equal(s.maxParallelTasks, DEFAULT_SETTINGS.maxParallelTasks);
+    assert.equal(s.sessionRetentionDays, DEFAULT_SETTINGS.sessionRetentionDays);
+    assert.equal(s.timeoutMinutes, DEFAULT_SETTINGS.timeoutMinutes);
+    assert.equal(problems.length, 4);
+    for (const field of ["concurrency", "maxParallelTasks", "sessionRetentionDays", "timeoutMinutes"]) {
+      assert.ok(problems.some((p) => p.startsWith(field)), field);
+    }
+    const quiet = [];
+    normalizeSettings({ concurrency: 2, maxParallelTasks: 3, timeoutMinutes: 0, sessionRetentionDays: 0 }, quiet);
+    assert.deepEqual(quiet, []);
+    const file = join(scratch, "numeric-warn.json");
+    writeFileSync(file, JSON.stringify({ concurrency: "2" }));
+    const r = loadSettings(file);
+    assert.equal(r.error, undefined);
+    assert.match(r.warnings[0], /concurrency/);
   });
 
   it("invalid promptMode parts are non-fatal warnings, not an error", () => {
@@ -579,6 +684,12 @@ describe("runChildProcess", () => {
     assert.equal(outcome.exitSignal, "SIGTERM");
   });
 
+  it("a timeout beyond setTimeout's maximum does not kill the child at once", async () => {
+    const { outcome } = await runFake("ok", { timeoutMs: 2_160_000_000 });
+    assert.equal(outcome.timedOut, false);
+    assert.equal(outcome.exitCode, 0);
+  });
+
   it("escalates to SIGKILL when the child ignores SIGTERM", async () => {
     const { outcome } = await runFake("ignore-term", { timeoutMs: 300, killGraceMs: 300 });
     assert.equal(outcome.timedOut, true);
@@ -680,6 +791,40 @@ describe("child session store", () => {
     assert.equal(findChildSessionFile(dir, "impl-9"), undefined);
   });
 
+  it("refuses to resume a child that has a meta file but never wrote a session (it exited before its first prompt)", () => {
+    const dir = childSessionDir(root, "parent-resume-check");
+    const meta = { id: "impl-early-exit", agent: "implementer", cwd: scratch, createdAt: "2026-01-01T00:00:00Z" };
+    writeChildMeta(dir, meta);
+    const refusal = childResumeRefusal({ dir, meta });
+    assert.match(refusal, /impl-early-exit/);
+    assert.match(refusal, /never started|no session/);
+    assert.match(refusal, /fresh/);
+    writeFileSync(join(dir, "2026-10-10T10-00-00-000Z_impl-early-exit.jsonl"), "{}\n");
+    assert.equal(childResumeRefusal({ dir, meta }), undefined);
+  });
+
+  it("reports a child that is still running (or starting up) as running, not as never started", () => {
+    const dir = childSessionDir(root, "parent-resume-running");
+    const meta = { id: "impl-starting", agent: "implementer", cwd: scratch, createdAt: "2026-01-01T00:00:00Z" };
+    writeChildMeta(dir, meta);
+    const refusal = childResumeRefusal({ dir, meta }, { running: true });
+    assert.match(refusal, /still running|already running/);
+    assert.doesNotMatch(refusal, /never started/);
+    assert.match(childResumeRefusal({ dir, meta }, { running: false }), /never started/);
+  });
+
+  it("explains a resume of a project agent hidden in a headless untrusted run instead of calling it gone", () => {
+    const meta = { id: "rev-1", agent: "proj-reviewer", cwd: scratch, createdAt: "t" };
+    const hidden = resumeAgentMissingMessage(meta, { projectAgentHidden: true, available: "a (user)" });
+    assert.doesNotMatch(hidden, /no longer exists/);
+    assert.match(hidden, /project agents are not loaded/i);
+    assert.match(hidden, /headless/);
+    assert.match(hidden, /trust/);
+    const gone = resumeAgentMissingMessage(meta, { projectAgentHidden: false, available: "a (user)" });
+    assert.match(gone, /"proj-reviewer" no longer exists/);
+    assert.match(gone, /a \(user\)/);
+  });
+
   it("prunes parent directories older than the retention period", () => {
     const pruneRoot = join(scratch, "prune");
     const oldDir = join(pruneRoot, "old");
@@ -706,6 +851,55 @@ describe("child session store", () => {
   });
 });
 
+describe("runPool", () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  it("turns one task's error into that task's result and keeps every sibling's result", async () => {
+    const log = [];
+    const results = await runPool([0, 1, 2, 3], 2, async (n) => {
+      log.push(`start ${n}`);
+      if (n === 0) {
+        await sleep(5);
+        throw new Error("EACCES writeChildMeta");
+      }
+      await sleep(20);
+      log.push(`end ${n}`);
+      return { n, ok: true };
+    }, { onError: (err, n) => ({ n, ok: false, error: err.message }) });
+    log.push("returned");
+    assert.deepEqual(results, [
+      { n: 0, ok: false, error: "EACCES writeChildMeta" },
+      { n: 1, ok: true },
+      { n: 2, ok: true },
+      { n: 3, ok: true },
+    ]);
+    assert.equal(log.at(-1), "returned", "nothing starts or ends after the pool returns");
+  });
+
+  it("on abort, starts nothing more, waits for running tasks, then rejects", async () => {
+    const ac = new AbortController();
+    const log = [];
+    const run = runPool([0, 1, 2, 3], 2, async (n) => {
+      log.push(`start ${n}`);
+      if (n === 0) {
+        await sleep(5);
+        ac.abort();
+        throw new Error("Subagent was aborted");
+      }
+      await sleep(20);
+      log.push(`end ${n}`);
+      return n;
+    }, { signal: ac.signal, onError: () => assert.fail("an abort is not a task result") });
+    await assert.rejects(run, /aborted/);
+    log.push("rejected");
+    assert.deepEqual(log, ["start 0", "start 1", "end 1", "rejected"]);
+  });
+
+  it("returns [] for no items", async () => {
+    assert.deepEqual(await runPool([], 4, async () => 1, { onError: () => 0 }), []);
+  });
+});
+
 describe("path helpers", () => {
   it("isPathInside: the directory itself and descendants, not siblings or parents", () => {
     assert.equal(isPathInside("/w/app", "/w/app"), true);
@@ -713,6 +907,28 @@ describe("path helpers", () => {
     assert.equal(isPathInside("/w/app-other", "/w/app"), false);
     assert.equal(isPathInside("/w", "/w/app"), false);
     assert.equal(isPathInside("/w/app/../elsewhere", "/w/app"), false);
+  });
+
+  it("childProjectTrusted: a cwd that leaves the trusted project through a symlink is not trusted", () => {
+    const proj = join(scratch, "trust-proj");
+    const other = join(scratch, "trust-other");
+    mkdirSync(join(proj, "src"), { recursive: true });
+    mkdirSync(other, { recursive: true });
+    symlinkSync(other, join(proj, "vendored"));
+    assert.equal(childProjectTrusted(true, join(proj, "src"), proj), true);
+    assert.equal(childProjectTrusted(true, proj, proj), true);
+    assert.equal(childProjectTrusted(false, join(proj, "src"), proj), false, "an untrusted parent passes no trust");
+    assert.equal(childProjectTrusted(true, join(proj, "vendored"), proj), false, "the symlink resolves outside the project");
+    assert.equal(childProjectTrusted(true, join(proj, "missing"), proj), false, "an unresolvable path is not trusted");
+  });
+
+  it("childProjectTrusted: a trusted project reached through a symlink still covers its own subdirectories", () => {
+    const real = join(scratch, "trust-real");
+    mkdirSync(join(real, "pkg"), { recursive: true });
+    const link = join(scratch, "trust-link");
+    symlinkSync(real, link);
+    assert.equal(childProjectTrusted(true, join(link, "pkg"), link), true);
+    assert.equal(childProjectTrusted(true, join(real, "pkg"), link), true);
   });
 
   it("isDirectory: false for files and missing paths", () => {

@@ -73,7 +73,7 @@ const VerifyParams = Type.Object({
 
 const WatchParams = Type.Object({
 	query: Type.String({ description: "Topic to monitor." }),
-	name: Type.Optional(Type.String({ description: "Watch id (letters, digits, . _ -). Default: derived from the query." })),
+	name: Type.Optional(Type.String({ description: "Watch id (letters, digits, . _ -). Default: a slug of the query plus a short hash of it. Reusing a name with a different query starts a new baseline." })),
 	topic: Type.Optional(Topic),
 	since: Type.Optional(Since),
 	max_results: Type.Optional(Type.Integer({ minimum: 1, maximum: 20, description: "Results checked per call. Default 10." })),

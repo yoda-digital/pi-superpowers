@@ -10,7 +10,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { isValidChildSessionId } from "./subagent-child.ts";
-import type { PromptMode } from "./subagent-config.ts";
+import { MAX_TIMEOUT_MS, type PromptMode } from "./subagent-config.ts";
 
 export interface ChildRunOptions {
 	command: string;
@@ -142,7 +142,7 @@ export function runChildProcess(opts: ChildRunOptions): Promise<ChildRunOutcome>
 			timeoutTimer = setTimeout(() => {
 				outcome.timedOut = true;
 				stop();
-			}, opts.timeoutMs);
+			}, Math.min(opts.timeoutMs, MAX_TIMEOUT_MS));
 		}
 		if (opts.signal) {
 			if (opts.signal.aborted) onAbort();
@@ -356,4 +356,98 @@ export function buildSubagentRecap(children: ResumableChild[]): string | null {
 		"Subagents dispatched earlier in this session (newest first). Resume one with subagent { resume: <id>, task } to continue it with its context:",
 		...children.map((c) => `- ${c.id} (${c.agent}${c.failed ? ", failed" : ""}): ${c.task}`),
 	].join("\n");
+}
+
+/**
+ * Whether a child running in `cwd` inherits the parent's project trust. The
+ * child's Pi resolves its cwd to the real path and Pi stores trust by
+ * canonical path, so compare real paths: a symlink inside the project that
+ * points elsewhere must not carry the parent's trust there. A path that
+ * cannot be resolved is not trusted.
+ */
+export function childProjectTrusted(parentTrusted: boolean, cwd: string, parentCwd: string): boolean {
+	if (!parentTrusted) return false;
+	try {
+		return isPathInside(fs.realpathSync(cwd), fs.realpathSync(parentCwd));
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Run `fn` over `items`, at most `concurrency` at a time, results in item
+ * order. A task's error becomes that task's result through `onError`, so one
+ * failure (a full tmp dir, an unwritable session dir) neither ends the call
+ * early nor loses the siblings' results. Once the signal is aborted, or
+ * `onError` itself throws, no further task starts; the pool waits for the
+ * running ones and then rejects with the first such error. It never returns
+ * while a task it started is still running.
+ */
+export async function runPool<TIn, TOut>(
+	items: TIn[],
+	concurrency: number,
+	fn: (item: TIn, index: number) => Promise<TOut>,
+	opts: { signal?: AbortSignal; onError: (err: unknown, item: TIn, index: number) => TOut },
+): Promise<TOut[]> {
+	if (items.length === 0) return [];
+	const limit = Math.max(1, Math.min(concurrency, items.length));
+	const results: TOut[] = new Array(items.length) as TOut[];
+	let nextIndex = 0;
+	let fatal: { error: unknown } | undefined;
+	const worker = async () => {
+		while (!fatal && !opts.signal?.aborted) {
+			const current = nextIndex++;
+			if (current >= items.length) return;
+			try {
+				results[current] = await fn(items[current], current);
+			} catch (err) {
+				if (opts.signal?.aborted) {
+					fatal ??= { error: err };
+					return;
+				}
+				try {
+					results[current] = opts.onError(err, items[current], current);
+				} catch (handlerErr) {
+					fatal ??= { error: handlerErr };
+					return;
+				}
+			}
+		}
+	};
+	await Promise.all(new Array(limit).fill(null).map(worker));
+	if (fatal) throw fatal.error;
+	// Aborted before every task ran: there is no complete result to return.
+	if (nextIndex < items.length) throw new Error("Subagent was aborted");
+	return results;
+}
+
+/**
+ * Why a found child cannot be resumed, or undefined when it can. Pi writes a
+ * session file only once a message exists, so a child that exited at startup
+ * (unknown model, no models available) leaves a meta file and no session; Pi
+ * would quietly start an empty session under that id and report it resumed.
+ */
+export function childResumeRefusal(
+	found: { dir: string; meta: ChildSessionMeta },
+	opts: { running?: boolean } = {},
+): string | undefined {
+	// A child still starting up has no session file yet; it is running, not failed.
+	if (opts.running) return `subagent ${found.meta.id} is still running; wait for its result before resuming it`;
+	if (findChildSessionFile(found.dir, found.meta.id)) return undefined;
+	return `Cannot resume ${found.meta.id}: this subagent never started (it has no session, so there is no context to continue). Dispatch a fresh subagent instead.`;
+}
+
+/**
+ * Why a resumed child's agent was not found. In a headless run of an untrusted
+ * project, project agents are not loaded at all, which is not the same as the
+ * agent having been deleted.
+ */
+export function resumeAgentMissingMessage(
+	meta: ChildSessionMeta,
+	opts: { projectAgentHidden: boolean; available: string },
+): string {
+	if (opts.projectAgentHidden) {
+		return `Cannot resume ${meta.id}: its agent "${meta.agent}" is a project agent, and project agents are not loaded in a headless run of an untrusted project. Trust the project or run with a UI to resume it.`;
+	}
+	return `Cannot resume ${meta.id}: its agent "${meta.agent}" no longer exists. Dispatch a fresh subagent instead (available agents: ${opts.available}).`;
 }

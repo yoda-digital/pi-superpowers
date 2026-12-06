@@ -61,10 +61,17 @@ export function parseToolList(value: unknown): string[] | undefined {
 	return tools.length > 0 ? tools : undefined;
 }
 
+/**
+ * Load every agent definition in `dir`. A file whose frontmatter does not
+ * parse (Pi's parser throws on invalid YAML, e.g. `description: Use when: x`)
+ * is skipped and reported through `warnings` as "<path>: <message>"; one bad
+ * file never takes down the other agents.
+ */
 export function loadAgentsFromDir(
 	dir: string,
 	source: AgentSource,
 	parseFrontmatter: FrontmatterParser,
+	warnings?: string[],
 ): AgentConfig[] {
 	const agents: AgentConfig[] = [];
 
@@ -87,7 +94,14 @@ export function loadAgentsFromDir(
 			continue;
 		}
 
-		const { frontmatter, body } = parseFrontmatter(content);
+		let frontmatter: Record<string, unknown>;
+		let body: string;
+		try {
+			({ frontmatter, body } = parseFrontmatter(content));
+		} catch (err) {
+			warnings?.push(`${filePath}: ${(err instanceof Error ? err.message : String(err)).split("\n")[0]}`);
+			continue;
+		}
 
 		if (typeof frontmatter.name !== "string" || typeof frontmatter.description !== "string") {
 			continue;
@@ -149,7 +163,64 @@ export function mergeAgents(
 	return Array.from(byName.values());
 }
 
+/**
+ * Whether repo-controlled project agents may load. With a UI the user confirms
+ * them before they run; headless (print or RPC mode without UI) in an
+ * untrusted project nobody can, so they are not loaded at all, the same way Pi
+ * ignores an untrusted project's .pi/SYSTEM.md.
+ */
+export function projectAgentsAllowed(opts: { hasUI: boolean; projectTrusted: boolean }): boolean {
+	return opts.hasUI || opts.projectTrusted;
+}
+
+export interface CollectedAgents {
+	agents: AgentConfig[];
+	/** "<path>: <message>" for each definition file that could not be parsed. */
+	warnings: string[];
+	/** Names of project agents left out because `loadProject` was false. */
+	skippedProjectAgents: string[];
+}
+
+/**
+ * Load and merge the agent layers for a scope. With `loadProject` false the
+ * project layer is read only to name what was skipped; it never joins the
+ * merge, so it cannot shadow a package or user agent.
+ */
+export function collectAgents(opts: {
+	dirs: { package: string; user: string; project: string | null };
+	scope: AgentScope;
+	parseFrontmatter: FrontmatterParser;
+	loadProject: boolean;
+}): CollectedAgents {
+	const { dirs, scope, parseFrontmatter } = opts;
+	const warnings: string[] = [];
+	const wantProject = scope !== "user" && dirs.project !== null;
+	const project = wantProject ? loadAgentsFromDir(dirs.project as string, "project", parseFrontmatter, opts.loadProject ? warnings : undefined) : [];
+	const sources = {
+		package: scope === "project" ? [] : loadAgentsFromDir(dirs.package, "package", parseFrontmatter, warnings),
+		user: scope === "project" ? [] : loadAgentsFromDir(dirs.user, "user", parseFrontmatter, warnings),
+		project: opts.loadProject ? project : [],
+	};
+	return {
+		agents: mergeAgents(sources, scope),
+		warnings,
+		skippedProjectAgents: opts.loadProject ? [] : project.map((a) => a.name),
+	};
+}
+
 /** "user", or "user, overrides package" — where an agent came from and what it shadows. */
 export function agentOrigin(agent: Pick<AgentConfig, "source" | "overrides">): string {
 	return agent.overrides ? `${agent.source}, overrides ${agent.overrides}` : agent.source;
+}
+
+/** Lines put before a subagent result about agents that were not loaded, or "". */
+export function agentDiscoveryNotes(d: { warnings: string[]; skippedProjectAgents: string[]; projectAgentsDir: string | null }): string {
+	const lines: string[] = [];
+	for (const w of d.warnings) lines.push(`[warning: agent file skipped — ${w}]`);
+	if (d.skippedProjectAgents.length > 0) {
+		lines.push(
+			`[note: project agents not loaded (${d.skippedProjectAgents.join(", ")}) from ${d.projectAgentsDir}: the project is not trusted and there is no UI to confirm them; package and user agents are used instead]`,
+		);
+	}
+	return lines.length ? `${lines.join("\n")}\n\n` : "";
 }
