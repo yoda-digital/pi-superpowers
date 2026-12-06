@@ -47,6 +47,7 @@ import {
   isDirectory,
   isPathInside,
   pruneChildSessions,
+  runPool,
   settleChildRun,
   recordChildStart,
   touchDir,
@@ -704,6 +705,55 @@ describe("child session store", () => {
     utimesSync(dir, old, old);
     touchDir(dir, new Date(now));
     assert.equal(pruneChildSessions(pruneRoot, 14, now), 0);
+  });
+});
+
+describe("runPool", () => {
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  it("turns one task's error into that task's result and keeps every sibling's result", async () => {
+    const log = [];
+    const results = await runPool([0, 1, 2, 3], 2, async (n) => {
+      log.push(`start ${n}`);
+      if (n === 0) {
+        await sleep(5);
+        throw new Error("EACCES writeChildMeta");
+      }
+      await sleep(20);
+      log.push(`end ${n}`);
+      return { n, ok: true };
+    }, { onError: (err, n) => ({ n, ok: false, error: err.message }) });
+    log.push("returned");
+    assert.deepEqual(results, [
+      { n: 0, ok: false, error: "EACCES writeChildMeta" },
+      { n: 1, ok: true },
+      { n: 2, ok: true },
+      { n: 3, ok: true },
+    ]);
+    assert.equal(log.at(-1), "returned", "nothing starts or ends after the pool returns");
+  });
+
+  it("on abort, starts nothing more, waits for running tasks, then rejects", async () => {
+    const ac = new AbortController();
+    const log = [];
+    const run = runPool([0, 1, 2, 3], 2, async (n) => {
+      log.push(`start ${n}`);
+      if (n === 0) {
+        await sleep(5);
+        ac.abort();
+        throw new Error("Subagent was aborted");
+      }
+      await sleep(20);
+      log.push(`end ${n}`);
+      return n;
+    }, { signal: ac.signal, onError: () => assert.fail("an abort is not a task result") });
+    await assert.rejects(run, /aborted/);
+    log.push("rejected");
+    assert.deepEqual(log, ["start 0", "start 1", "end 1", "rejected"]);
+  });
+
+  it("returns [] for no items", async () => {
+    assert.deepEqual(await runPool([], 4, async () => 1, { onError: () => 0 }), []);
   });
 });
 

@@ -66,6 +66,7 @@ import {
 	findChildSessionFile,
 	isDirectory,
 	pruneChildSessions,
+	runPool,
 	settleChildRun,
 	recordChildStart,
 	touchDir,
@@ -268,27 +269,6 @@ function totalUsage(results: SingleResult[]) {
 		t.turns += r.usage.turns;
 	}
 	return t;
-}
-
-async function mapWithConcurrencyLimit<TIn, TOut>(
-	items: TIn[],
-	concurrency: number,
-	fn: (item: TIn, index: number) => Promise<TOut>,
-	signal?: AbortSignal,
-): Promise<TOut[]> {
-	if (items.length === 0) return [];
-	const limit = Math.max(1, Math.min(concurrency, items.length));
-	const results: TOut[] = new Array(items.length) as TOut[];
-	let nextIndex = 0;
-	const workers = new Array(limit).fill(null).map(async () => {
-		while (!signal?.aborted) {
-			const current = nextIndex++;
-			if (current >= items.length) return;
-			results[current] = await fn(items[current], current);
-		}
-	});
-	await Promise.all(workers);
-	return results;
 }
 
 async function writePromptToTempFile(agentName: string, prompt: string): Promise<{ dir: string; filePath: string }> {
@@ -767,7 +747,7 @@ export default function (pi: ExtensionAPI) {
 						details: makeDetails([...allResults]),
 					});
 				};
-				const results = await mapWithConcurrencyLimit(tasks, settings.concurrency, async (t, index) => {
+				const results = await runPool(tasks, settings.concurrency, async (t, index) => {
 					const result = await runChild(
 						dc,
 						{ agent: findAgent(t.agent) as AgentConfig, task: t.task, cwd: t.cwd, model: t.model ?? params.model, thinking: t.thinking ?? params.thinking },
@@ -779,7 +759,21 @@ export default function (pi: ExtensionAPI) {
 					allResults[index] = result;
 					emitParallelUpdate();
 					return result;
-				}, signal);
+				}, {
+					signal,
+					// This task could not run (e.g. its prompt or session file could not be written): it fails alone.
+					onError: (err, t, index) => {
+						const failed: SingleResult = {
+							...placeholderResult(t.agent, t.task),
+							agentSource: findAgent(t.agent)?.source ?? "unknown",
+							exitCode: 1,
+							errorMessage: `could not run the subagent: ${err instanceof Error ? err.message : String(err)}`,
+						};
+						allResults[index] = failed;
+						emitParallelUpdate();
+						return failed;
+					},
+				});
 				const successCount = results.filter((r) => !isFailedResult(r)).length;
 				const summaries = results.map((r) => {
 					const failed = isFailedResult(r);

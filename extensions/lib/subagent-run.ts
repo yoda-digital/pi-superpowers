@@ -373,3 +373,50 @@ export function childProjectTrusted(parentTrusted: boolean, cwd: string, parentC
 		return false;
 	}
 }
+
+/**
+ * Run `fn` over `items`, at most `concurrency` at a time, results in item
+ * order. A task's error becomes that task's result through `onError`, so one
+ * failure (a full tmp dir, an unwritable session dir) neither ends the call
+ * early nor loses the siblings' results. Once the signal is aborted, or
+ * `onError` itself throws, no further task starts; the pool waits for the
+ * running ones and then rejects with the first such error. It never returns
+ * while a task it started is still running.
+ */
+export async function runPool<TIn, TOut>(
+	items: TIn[],
+	concurrency: number,
+	fn: (item: TIn, index: number) => Promise<TOut>,
+	opts: { signal?: AbortSignal; onError: (err: unknown, item: TIn, index: number) => TOut },
+): Promise<TOut[]> {
+	if (items.length === 0) return [];
+	const limit = Math.max(1, Math.min(concurrency, items.length));
+	const results: TOut[] = new Array(items.length) as TOut[];
+	let nextIndex = 0;
+	let fatal: { error: unknown } | undefined;
+	const worker = async () => {
+		while (!fatal && !opts.signal?.aborted) {
+			const current = nextIndex++;
+			if (current >= items.length) return;
+			try {
+				results[current] = await fn(items[current], current);
+			} catch (err) {
+				if (opts.signal?.aborted) {
+					fatal ??= { error: err };
+					return;
+				}
+				try {
+					results[current] = opts.onError(err, items[current], current);
+				} catch (handlerErr) {
+					fatal ??= { error: handlerErr };
+					return;
+				}
+			}
+		}
+	};
+	await Promise.all(new Array(limit).fill(null).map(worker));
+	if (fatal) throw fatal.error;
+	// Aborted before every task ran: there is no complete result to return.
+	if (nextIndex < items.length) throw new Error("Subagent was aborted");
+	return results;
+}
