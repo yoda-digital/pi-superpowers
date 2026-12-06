@@ -6,7 +6,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
-import { buildDoctorReport, compareVersions } from "../extensions/lib/doctor.ts";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { buildDoctorReport, compareVersions, listPackageSkills } from "../extensions/lib/doctor.ts";
 import { buildSubagentRecap, collectResumableChildren } from "../extensions/lib/subagent-run.ts";
 import { buildTodoRecap } from "../extensions/lib/todo-state.ts";
 
@@ -138,6 +142,33 @@ describe("buildDoctorReport", () => {
       assert.ok(r.lines[1].startsWith("! Pi version unknown"));
       assert.equal(r.problems, 0);
     }
+  });
+});
+
+describe("listPackageSkills", () => {
+  it("lists directories holding a SKILL.md, sorted", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sp-skills-"));
+    try {
+      for (const d of ["b", "a", "empty"]) mkdirSync(join(dir, d));
+      writeFileSync(join(dir, "a", "SKILL.md"), "");
+      writeFileSync(join(dir, "b", "SKILL.md"), "");
+      assert.deepEqual(listPackageSkills(dir), { names: ["a", "b"] });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reports a missing skills directory instead of throwing, and the report fails on it", () => {
+    const missing = join(tmpdir(), "sp-no-such-skills-dir", "skills");
+    const listed = listPackageSkills(missing);
+    assert.deepEqual(listed.names, []);
+    assert.match(listed.error, /sp-no-such-skills-dir/);
+    const { lines, problems } = buildDoctorReport({
+      packageVersion: "2.1.0", bootstrap: "x", skillNames: listed.names, skillsError: listed.error,
+      activeTools: [], tiers: {}, childSessions: 0, tavilyKey: true,
+    });
+    assert.ok(problems >= 1);
+    assert.ok(lines.some((l) => l.startsWith("✗ skills directory cannot be read") && l.includes(missing)), lines.join("\n"));
   });
 });
 

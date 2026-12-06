@@ -1,9 +1,9 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { BOOTSTRAP_SECTION, buildBootstrapContent, isSubagentChild } from "./lib/bootstrap.ts";
-import { buildDoctorReport } from "./lib/doctor.ts";
+import { buildDoctorReport, listPackageSkills } from "./lib/doctor.ts";
 import { loadSettings } from "./lib/subagent-config.ts";
 import { resolvePromptMode } from "./lib/subagent-child.ts";
 import { childSessionDir } from "./lib/subagent-run.ts";
@@ -61,14 +61,14 @@ export default function superpowersPiExtension(pi: ExtensionAPI): void {
 				/* not configured */
 			}
 			const upstream = readJson(join(packageRoot, "UPSTREAM.json"));
+			const skills = listPackageSkills(skillsDir);
 			const { lines, problems } = buildDoctorReport({
 				piVersion: VERSION,
 				packageVersion: readJson(join(packageRoot, "package.json"))?.version as string | undefined,
 				upstream: upstream as { ref?: string; commit?: string } | undefined,
 				bootstrap: buildBootstrapContent(bootstrapSkillPath, piToolsReferencePath),
-				skillNames: readdirSync(skillsDir)
-					.filter((d) => existsSync(join(skillsDir, d, "SKILL.md")))
-					.sort(),
+				skillNames: skills.names,
+				skillsError: skills.error,
 				activeTools: pi.getActiveTools(),
 				tiers: settings.tiers,
 				settingsError: error,
