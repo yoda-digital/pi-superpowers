@@ -258,7 +258,7 @@ npm run eval                                              # every case, your def
 node scripts/eval-skills.mjs --case react-todo --runs 3 --model ollama/qwen3:32b
 ```
 
-`scripts/eval-skills.mjs` runs real Pi sessions in throwaway projects, with this package loaded the way you installed it. Each case is graded twice:
+`scripts/eval-skills.mjs` runs real Pi sessions in throwaway projects against this checkout, not an installed copy: it passes `--no-extensions --no-skills`, then `-e` for every `pi.extensions` entry and `--skill` for every `pi.skills` entry in package.json, and prints the package path and version it is testing. `--runs` takes an integer of 1 or more and `--timeout-min` a number above 0 (default 15); anything else exits 2 with a usage line. Each case is graded twice:
 
 - A probe extension records whether every request sent to the model carried the bootstrap. This part doesn't depend on the model.
 - The tool calls must show the right skill's `SKILL.md` being read before the first file change.

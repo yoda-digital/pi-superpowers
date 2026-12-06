@@ -6,8 +6,14 @@
  *   node scripts/eval-skills.mjs --model ollama/qwen3:32b --case react-todo
  *   node scripts/eval-skills.mjs --runs 3        # repeat each case; reports a pass rate
  *
- * Each case runs `pi --mode json -p` in a fresh temporary project (with this
- * package loaded the way it is installed) and grades two things:
+ *   node scripts/eval-skills.mjs --timeout-min 5 # per-run timeout (default 15)
+ *
+ * Each case runs `pi --mode json -p` in a fresh temporary project and grades
+ * two things. Pi loads this checkout, not an installed pi-superpowers:
+ * --no-extensions and --no-skills turn discovery off (installed packages
+ * included), then -e loads every pi.extensions entry of package.json and
+ * --skill every pi.skills entry, by absolute path. The package path and
+ * version under test are printed first.
  *   - every request to the model carried the bootstrap (a probe extension
  *     records it; independent of what the model then does);
  *   - the tool-call trace: a skill counts as used when its SKILL.md is read
@@ -19,8 +25,11 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+/** The checkout this script belongs to. */
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** Tools that change files. A bash call is not counted: it is usually a read (ls, cat, git status). */
 const WRITE_TOOLS = new Set(["write", "edit"]);
@@ -135,9 +144,36 @@ export const CASES = [
 	},
 ];
 
-function runPi(args, prompt, cwd, timeoutMs, env) {
+/**
+ * Pi flags that load the package at `root` and nothing else (Pi 1.8 CLI:
+ * explicit -e and --skill paths still load under --no-extensions / --no-skills).
+ */
+export function checkoutArgs(root = ROOT) {
+	const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+	const args = ["--no-extensions", "--no-skills"];
+	for (const ext of pkg.pi?.extensions ?? []) args.push("-e", join(root, ext));
+	for (const skills of pkg.pi?.skills ?? []) args.push("--skill", join(root, skills));
+	return args;
+}
+
+const USAGE = "usage: node scripts/eval-skills.mjs [--model <provider/id>] [--case <name>] [--runs <integer >= 1>] [--timeout-min <minutes > 0>]";
+
+/** Command-line options; throws an Error carrying the usage text on a bad value. */
+export function parseOptions(argv) {
+	const opt = (name) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : undefined);
+	const bad = (msg) => new Error(`${msg}\n${USAGE}`);
+	const rawRuns = argv.includes("--runs") ? opt("--runs") : "1";
+	const runs = Number(rawRuns);
+	if (rawRuns === undefined || rawRuns.trim() === "" || !Number.isInteger(runs) || runs < 1) throw bad(`--runs must be an integer >= 1, got ${rawRuns ?? "nothing"}`);
+	const rawTimeout = argv.includes("--timeout-min") ? opt("--timeout-min") : "15";
+	const minutes = Number(rawTimeout);
+	if (rawTimeout === undefined || rawTimeout.trim() === "" || !Number.isFinite(minutes) || minutes <= 0) throw bad(`--timeout-min must be a number > 0, got ${rawTimeout ?? "nothing"}`);
+	return { model: opt("--model"), only: opt("--case"), runs, timeoutMs: minutes * 60_000 };
+}
+
+export function runPi(args, prompt, cwd, timeoutMs, env, command = "pi") {
 	return new Promise((resolve) => {
-		const proc = spawn("pi", args, { cwd, env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "pipe"] });
+		const proc = spawn(command, args, { cwd, env: { ...process.env, ...env }, stdio: ["pipe", "pipe", "pipe"] });
 		const events = [];
 		let buf = "";
 		let stderr = "";
@@ -157,6 +193,12 @@ function runPi(args, prompt, cwd, timeoutMs, env) {
 		});
 		proc.stderr.on("data", (d) => (stderr += d.toString()));
 		const timer = setTimeout(() => proc.kill("SIGKILL"), timeoutMs);
+		// pi missing or not executable: a failed run, not an unhandled 'error' crash.
+		proc.on("error", (e) => {
+			clearTimeout(timer);
+			resolve({ events, code: -1, stderr: `${stderr}${String(e)}` });
+		});
+		proc.stdin.on("error", () => {});
 		proc.on("close", (code) => {
 			clearTimeout(timer);
 			resolve({ events, code, stderr });
@@ -165,7 +207,7 @@ function runPi(args, prompt, cwd, timeoutMs, env) {
 	});
 }
 
-async function runCase(c, { model, timeoutMs }) {
+export async function runCase(c, { model, timeoutMs, root = ROOT, command = "pi" }) {
 	const dir = mkdtempSync(join(tmpdir(), `sp-eval-${c.name}-`));
 	try {
 		mkdirSync(join(dir, "project"));
@@ -174,11 +216,11 @@ async function runCase(c, { model, timeoutMs }) {
 		const probe = join(dir, "probe.mjs");
 		const probeLog = join(dir, "probe.log");
 		writeFileSync(probe, PROBE_EXTENSION);
-		const args = ["--mode", "json", "-p", "-e", probe, "--session-dir", join(dir, "sessions"), "--no-approve"];
+		const args = ["--mode", "json", "-p", ...checkoutArgs(root), "-e", probe, "--session-dir", join(dir, "sessions"), "--no-approve"];
 		if (model) args.push("--model", model);
 		// One process for all prompts, each a positional message run in order, so later prompts
 		// test the same running session. (Piped stdin would be merged into the first prompt.)
-		const r = await runPi([...args, ...c.prompts], "", project, timeoutMs, { SP_EVAL_PROBE: probeLog });
+		const r = await runPi([...args, ...c.prompts], "", project, timeoutMs, { SP_EVAL_PROBE: probeLog }, command);
 		if (r.code !== 0) return { pass: false, reasons: [`pi exited ${r.code}: ${r.stderr.trim().split("\n").pop()}`], loaded: [] };
 		const graded = gradeRun(lastPromptEvents(r.events), c.expect);
 		const probeReasons = gradeBootstrapProbe(existsSync(probeLog) ? readFileSync(probeLog, "utf8").split("\n") : []);
@@ -189,17 +231,22 @@ async function runCase(c, { model, timeoutMs }) {
 }
 
 async function main() {
-	const argv = process.argv.slice(2);
-	const opt = (name) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : undefined);
-	const model = opt("--model");
-	const only = opt("--case");
-	const runs = Number(opt("--runs") ?? 1);
-	const timeoutMs = Number(opt("--timeout-min") ?? 15) * 60_000;
+	let options;
+	try {
+		options = parseOptions(process.argv.slice(2));
+	} catch (e) {
+		console.error(e.message);
+		process.exit(2);
+	}
+	const { model, only, runs, timeoutMs } = options;
 	const cases = CASES.filter((c) => !only || c.name === only);
 	if (cases.length === 0) {
 		console.error(`No case named "${only}". Cases: ${CASES.map((c) => c.name).join(", ")}`);
 		process.exit(2);
 	}
+
+	const version = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).version;
+	console.log(`Testing pi-superpowers ${version} at ${ROOT} (installed extensions and skills off)`);
 
 	let failed = 0;
 	for (const c of cases) {
