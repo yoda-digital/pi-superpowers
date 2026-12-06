@@ -132,6 +132,12 @@ describe("Tavily client", () => {
     });
   }
 
+  it("a 200 whose body cannot be read is not reported as an API error", async () => {
+    const client = rawClient(() => ({ ok: true, status: 200, text: async () => { throw new Error("socket hang up"); } }));
+    await assert.rejects(client.search({ query: "q" }), (e) =>
+      e instanceof TavilyError && e.status === 200 && e.message === "Tavily search request failed while reading the response (HTTP 200): socket hang up");
+  });
+
   it("quotes at most the first 200 characters of an invalid body", async () => {
     const body = "<html>" + "x".repeat(500);
     const client = rawClient(() => okText(body));

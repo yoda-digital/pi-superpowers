@@ -140,7 +140,9 @@ export function createTavilyClient(opts: { fetch: FetchLike; apiKey: string }): 
 		try {
 			text = await res.text();
 		} catch (err) {
-			throw new TavilyError(res.status, `Tavily ${endpoint} request failed while reading the response: ${(err as Error).message}`);
+			throw new TavilyError(res.status, `Tavily ${endpoint} request failed while reading the response (HTTP ${res.status}): ${(err as Error).message}`, {
+				apiError: false,
+			});
 		}
 		let payload: unknown;
 		try {
