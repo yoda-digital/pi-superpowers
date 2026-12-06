@@ -4,7 +4,7 @@
  * extensions/web.ts calls.
  */
 
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -21,6 +21,7 @@ import {
 import { runFetch, runSearch, runVerify, runWatch, watchName, WebInputError } from "../extensions/lib/web/tools.ts";
 
 const KEY = "tvly-test";
+const watchSource = readFileSync(new URL("../extensions/lib/web/tools.ts", import.meta.url), "utf8");
 
 const result = (n, over = {}) => ({
   title: `Title ${n}`,
@@ -254,6 +255,39 @@ describe("web_watch", () => {
     assert.equal(watchName("  AI   act news "), watchName("ai act NEWS"));
     // An explicit name is used as given.
     assert.equal(watchName("anything", "mine"), "mine");
+  });
+
+  for (const [label, content] of [["truncated JSON", '{"name":"w","query":"topic","seen":{"https://a'], ["{}", "{}"], ["seen missing", '{"name":"w","query":"topic","lastRun":"x"}'], ["an array", "[]"]]) {
+    it(`moves a state file holding ${label} aside and says so, instead of re-baselining silently or throwing`, async () => {
+      const stateDir = join(dir, "watch");
+      mkdirSync(stateDir, { recursive: true });
+      writeFileSync(join(stateDir, "w.json"), content);
+      const t = fakeTavily(searchRoute([result(1)]));
+      const out = await runWatch(t.client, { query: "topic", name: "w" }, { stateDir, now: now("2026-01-02T03:04:05Z") });
+      assert.equal(out.details.baseline, true);
+      const aside = "w.json.corrupt-2026-01-02T03-04-05.000Z";
+      assert.equal(readFileSync(join(stateDir, aside), "utf8"), content);
+      assert.match(out.text, /could not be read/i);
+      assert.ok(out.text.includes(aside), out.text);
+      assert.equal(JSON.parse(readFileSync(join(stateDir, "w.json"), "utf8")).query, "topic");
+    });
+  }
+
+  it("treats only a missing file as a first run; other read errors are raised", async () => {
+    const stateDir = join(dir, "watch");
+    mkdirSync(join(stateDir, "w.json"), { recursive: true }); // EISDIR
+    const t = fakeTavily(searchRoute([result(1)]));
+    await assert.rejects(runWatch(t.client, { query: "topic", name: "w" }, { stateDir, now: () => new Date() }), /w\.json/);
+    assert.equal(t.calls.length, 0);
+  });
+
+  it("writes the state atomically and leaves no temp file behind", async () => {
+    const stateDir = join(dir, "watch");
+    const t = fakeTavily(searchRoute([result(1)]));
+    await runWatch(t.client, { query: "topic", name: "w" }, { stateDir, now: () => new Date() });
+    await runWatch(t.client, { query: "topic", name: "w" }, { stateDir, now: () => new Date() });
+    assert.deepEqual(readdirSync(stateDir), ["w.json"]);
+    assert.match(watchSource, /renameSync\(tmp, file\)/);
   });
 
   it("a different query under an existing name starts a fresh baseline and says so", async () => {
