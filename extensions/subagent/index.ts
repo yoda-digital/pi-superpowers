@@ -80,7 +80,9 @@ import {
 	DEFAULT_AGENT_SCOPE,
 	discoverAgents,
 	getUserAgentsDir,
+	projectAgentsAllowed,
 } from "./agents.ts";
+import { agentDiscoveryNotes } from "../lib/agent-config.ts";
 
 /** Loaded into children that use web tools; they run with --no-extensions. */
 const WEB_EXTENSION_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "web.ts");
@@ -616,9 +618,11 @@ export default function (pi: ExtensionAPI) {
 					}
 				},
 			};
-			const discovery = discoverAgents(ctx.cwd, agentScope);
+			// Headless in an untrusted project nobody can approve repo-controlled agents, so they are not loaded.
+			const loadProject = projectAgentsAllowed({ hasUI: ctx.hasUI, projectTrusted: ctx.isProjectTrusted() });
+			const discovery = discoverAgents(ctx.cwd, agentScope, { loadProject });
 			const agents = discovery.agents;
-			const warning = settingsResultPrefix(loadedSettings);
+			const warning = settingsResultPrefix(loadedSettings) + agentDiscoveryNotes(discovery);
 
 			const hasChain = (params.chain?.length ?? 0) > 0;
 			const hasTasks = (params.tasks?.length ?? 0) > 0;
@@ -675,7 +679,7 @@ export default function (pi: ExtensionAPI) {
 			if (hasResume && params.resume) {
 				const found = findChildSession(sessionsRoot(), childSessionDir(sessionsRoot(), dc.parentSessionId), params.resume);
 				if (!found) return done(`No subagent with id "${params.resume}" to resume. Dispatch a fresh one instead.`, [], true);
-				const agent = discoverAgents(ctx.cwd, "both").agents.find((a) => a.name === found.meta.agent);
+				const agent = discoverAgents(ctx.cwd, "both", { loadProject }).agents.find((a) => a.name === found.meta.agent);
 				if (!agent) {
 					return done(
 						`Cannot resume ${found.meta.id}: its agent "${found.meta.agent}" no longer exists. Dispatch a fresh subagent instead (available agents: ${availableList()}).`,

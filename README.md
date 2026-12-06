@@ -198,7 +198,7 @@ contextFiles: false                 # optional; keeps AGENTS.md/CLAUDE.md out of
 The agent's instructions. They're appended to the child's system prompt.
 ```
 
-By default (`agentScope: "both"`) the tool searches all three places. `"user"` limits it to package and user agents, and `"project"` limits it to project agents. In a project you haven't trusted, the tool asks you before it runs a project-local agent, and before it resumes one. It can only ask in an interactive session. In print or JSON mode it runs them without asking.
+By default (`agentScope: "both"`) the tool searches all three places. `"user"` limits it to package and user agents, and `"project"` limits it to project agents. In a project you haven't trusted, the tool asks you before it runs a project-local agent, and before it resumes one. It can only ask in an interactive session. In print or JSON mode, in a project you haven't trusted, project agents aren't loaded at all, so they can't replace a package or user agent of the same name; the result says which ones were skipped. An agent file whose frontmatter doesn't parse is skipped too, and the result names the file and the error.
 
 ### Lean prompts for local models
 

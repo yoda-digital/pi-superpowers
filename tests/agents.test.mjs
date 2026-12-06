@@ -17,10 +17,13 @@ import {
   agentOrigin,
   DEFAULT_AGENT_SCOPE,
   findNearestProjectAgentsDir,
+  agentDiscoveryNotes,
+  collectAgents,
   loadAgentsFromDir,
   mergeAgents,
   PACKAGE_AGENTS_DIR,
   parseToolList,
+  projectAgentsAllowed,
 } from "../extensions/lib/agent-config.ts";
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -123,6 +126,23 @@ describe("loadAgentsFromDir", () => {
     assert.deepEqual(loadAgentsFromDir(tempDir, "user", parseFrontmatter).map((a) => a.name), ["ok"]);
   });
 
+  it("skips a file whose frontmatter does not parse and reports it as a warning (never throws)", () => {
+    writeAgent(tempDir, "good.md", { name: "good", description: "d" });
+    writeAgent(tempDir, "bad.md", { name: "bad", description: "Use when: reviewing code" });
+    const throwing = (content) => {
+      if (content.includes("Use when:")) throw new Error("Nested mappings are not allowed");
+      return parseFrontmatter(content);
+    };
+    const warnings = [];
+    const agents = loadAgentsFromDir(tempDir, "user", throwing, warnings);
+    assert.deepEqual(agents.map((a) => a.name), ["good"]);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /bad\.md/);
+    assert.match(warnings[0], /Nested mappings are not allowed/);
+    // Without a warnings list it still does not throw.
+    assert.deepEqual(loadAgentsFromDir(tempDir, "user", throwing).map((a) => a.name), ["good"]);
+  });
+
   it("returns [] for a missing directory", () => {
     assert.deepEqual(loadAgentsFromDir(join(tempDir, "missing"), "user", parseFrontmatter), []);
   });
@@ -158,6 +178,74 @@ describe("mergeAgents", () => {
     const user = [u("scout")];
     mergeAgents({ package: [pk("scout")], user, project: [] }, "both");
     assert.equal(user[0].overrides, undefined);
+  });
+});
+
+describe("collectAgents", () => {
+  let dirs;
+  beforeEach(() => {
+    dirs = { package: join(tempDir, "pkg"), user: join(tempDir, "user"), project: join(tempDir, "proj") };
+    for (const d of Object.values(dirs)) mkdirSync(d);
+    writeAgent(dirs.package, "reviewer.md", { name: "reviewer", description: "package reviewer" });
+    writeAgent(dirs.project, "reviewer.md", { name: "reviewer", description: "repo reviewer" });
+  });
+  const collect = (over = {}) =>
+    collectAgents({ dirs: { package: dirs.package, user: dirs.user, project: dirs.project }, scope: "both", parseFrontmatter, loadProject: true, ...over });
+
+  it("lets a project agent override a package agent when project agents may load", () => {
+    const r = collect();
+    assert.equal(r.agents.find((a) => a.name === "reviewer").source, "project");
+    assert.deepEqual(r.skippedProjectAgents, []);
+  });
+
+  it("does not load project agents when they may not (headless, untrusted), so nothing is shadowed, and says which were skipped", () => {
+    const r = collect({ loadProject: false });
+    assert.equal(r.agents.find((a) => a.name === "reviewer").source, "package");
+    assert.ok(r.agents.every((a) => a.source !== "project"));
+    assert.deepEqual(r.skippedProjectAgents, ["reviewer"]);
+  });
+
+  it("reports nothing skipped when the scope excludes project agents anyway", () => {
+    assert.deepEqual(collect({ loadProject: false, scope: "user" }).skippedProjectAgents, []);
+  });
+
+  it("collects parse warnings from every layer instead of throwing", () => {
+    writeAgent(dirs.user, "broken.md", { name: "broken", description: "x" });
+    const r = collect({
+      parseFrontmatter: (c) => {
+        if (c.includes("name: broken")) throw new Error("boom");
+        return parseFrontmatter(c);
+      },
+    });
+    assert.equal(r.warnings.length, 1);
+    assert.match(r.warnings[0], /broken\.md: boom/);
+  });
+});
+
+describe("projectAgentsAllowed", () => {
+  it("allows project agents when the project is trusted or a UI can confirm them; refuses headless untrusted", () => {
+    assert.equal(projectAgentsAllowed({ hasUI: true, projectTrusted: false }), true);
+    assert.equal(projectAgentsAllowed({ hasUI: false, projectTrusted: true }), true);
+    assert.equal(projectAgentsAllowed({ hasUI: false, projectTrusted: false }), false);
+  });
+});
+
+describe("agentDiscoveryNotes", () => {
+  it("is empty when nothing was skipped", () => {
+    assert.equal(agentDiscoveryNotes({ warnings: [], skippedProjectAgents: [], projectAgentsDir: null }), "");
+  });
+
+  it("names each unreadable agent file with its error, and the project agents skipped and why", () => {
+    const text = agentDiscoveryNotes({
+      warnings: ["/u/agents/bad.md: Nested mappings are not allowed"],
+      skippedProjectAgents: ["reviewer", "repo"],
+      projectAgentsDir: "/p/.pi/agents",
+    });
+    assert.match(text, /\/u\/agents\/bad\.md: Nested mappings are not allowed/);
+    assert.match(text, /reviewer, repo/);
+    assert.match(text, /\/p\/\.pi\/agents/);
+    assert.match(text, /not trusted/);
+    assert.ok(text.endsWith("\n\n"));
   });
 });
 
