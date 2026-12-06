@@ -21,7 +21,6 @@ import {
 import { runFetch, runSearch, runVerify, runWatch, watchName, WebInputError } from "../extensions/lib/web/tools.ts";
 
 const KEY = "tvly-test";
-const watchSource = readFileSync(new URL("../extensions/lib/web/tools.ts", import.meta.url), "utf8");
 
 const result = (n, over = {}) => ({
   title: `Title ${n}`,
@@ -332,9 +331,44 @@ describe("web_watch", () => {
     const stateDir = join(dir, "watch");
     const t = fakeTavily(searchRoute([result(1)]));
     await runWatch(t.client, { query: "topic", name: "w" }, { stateDir, now: () => new Date() });
+    // A pre-existing, longer file must be replaced whole, not overwritten in place.
+    const file = join(stateDir, "w.json");
+    const padded = JSON.parse(readFileSync(file, "utf8"));
+    padded.seen = { ...padded.seen, ...Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`https://old${i}`, "x"])) };
+    writeFileSync(file, JSON.stringify(padded, null, 2) + " ".repeat(5000));
+    const inode = statSync(file).ino;
     await runWatch(t.client, { query: "topic", name: "w" }, { stateDir, now: () => new Date() });
+    assert.notEqual(statSync(file).ino, inode, "state must be written to a new file and renamed into place");
+    assert.ok(JSON.parse(readFileSync(file, "utf8")).seen["https://old49"]);
+    assert.ok(!readFileSync(file, "utf8").endsWith(" "));
     assert.deepEqual(readdirSync(stateDir), ["w.json"]);
-    assert.match(watchSource, /renameSync\(tmp, file\)/);
+  });
+
+  it("migrates a legacy derived-name file holding the same query and runs a normal follow-up", async () => {
+    const stateDir = join(dir, "watch");
+    mkdirSync(stateDir, { recursive: true });
+    const legacy = { name: "ai-act-news", query: "AI Act news", created: "2026-01-01T00:00:00.000Z", lastRun: "2026-01-01T00:00:00.000Z", seen: { "https://site1.example/page1": "2026-01-01T00:00:00.000Z" } };
+    writeFileSync(join(stateDir, "ai-act-news.json"), JSON.stringify(legacy));
+    const t = fakeTavily(searchRoute([result(1), result(2)]));
+    const out = await runWatch(t.client, { query: "AI Act news" }, { stateDir, now: now("2026-01-02T00:00:00Z") });
+    assert.equal(out.details.baseline, false);
+    assert.match(out.text, /1 new source since 2026-01-01/);
+    assert.match(out.text, /site2\.example/);
+    assert.ok(!existsSync(join(stateDir, "ai-act-news.json")));
+    const stored = JSON.parse(readFileSync(join(stateDir, `${watchName("AI Act news")}.json`), "utf8"));
+    assert.deepEqual(Object.keys(stored.seen).sort(), ["https://site1.example/page1", "https://site2.example/page2"]);
+    assert.equal(stored.created, "2026-01-01T00:00:00.000Z");
+  });
+
+  it("leaves a legacy derived-name file holding a different query untouched and records a baseline", async () => {
+    const stateDir = join(dir, "watch");
+    mkdirSync(stateDir, { recursive: true });
+    const content = JSON.stringify({ name: "watch", query: "Новости Молдовы", created: "x", lastRun: "x", seen: { "https://a": "x" } });
+    writeFileSync(join(stateDir, "watch.json"), content);
+    const t = fakeTavily(searchRoute([result(1)]));
+    const out = await runWatch(t.client, { query: "日本のニュース" }, { stateDir, now: () => new Date() });
+    assert.equal(out.details.baseline, true);
+    assert.equal(readFileSync(join(stateDir, "watch.json"), "utf8"), content);
   });
 
   it("a different query under an existing name starts a fresh baseline and says so", async () => {

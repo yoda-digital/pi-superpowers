@@ -7,7 +7,7 @@
  */
 
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TavilyClient, TavilyResult } from "./tavily.ts";
 
@@ -348,6 +348,11 @@ function writeStateAtomic(file: string, state: WatchState): void {
 	}
 }
 
+/** The pre-2.4.2 derived name: a slug of the query, no hash. */
+function legacyWatchName(query: string): string {
+	return query.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "watch";
+}
+
 export async function runWatch(
 	client: TavilyClient,
 	p: WatchParams,
@@ -357,6 +362,32 @@ export async function runWatch(
 	if (!p.query?.trim()) throw new WebInputError("Provide the `query` to watch.");
 	const name = watchName(p.query, p.name);
 	const file = join(env.stateDir, `${name}.json`);
+	return runWatchUnlocked(client, p, name, file, env, signal);
+}
+
+/** Move a pre-2.4.2 derived-name file to its hashed name when it tracks the same query. */
+function migrateLegacyWatch(query: string, file: string, stateDir: string): void {
+	if (existsSync(file)) return;
+	const legacy = join(stateDir, `${legacyWatchName(query)}.json`);
+	if (legacy === file) return;
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(readFileSync(legacy, "utf8"));
+	} catch {
+		return;
+	}
+	if (isWatchState(parsed) && normalizeWatchQuery(parsed.query) === normalizeWatchQuery(query)) renameSync(legacy, file);
+}
+
+async function runWatchUnlocked(
+	client: TavilyClient,
+	p: WatchParams,
+	name: string,
+	file: string,
+	env: { stateDir: string; now: () => Date },
+	signal?: AbortSignal,
+): Promise<WebToolOutput<WatchDetails>> {
+	if (!p.name?.trim()) migrateLegacyWatch(p.query, file, env.stateDir);
 	let state: WatchState | null = null;
 	let corrupt = false;
 	let raw: string | null = null;
@@ -408,6 +439,7 @@ export async function runWatch(
 	const fresh = results.filter((r) => !(r.url in state!.seen));
 	const previousRun = state.lastRun;
 	for (const r of fresh) state.seen[r.url] = stamp;
+	state.name = name;
 	state.lastRun = stamp;
 	writeStateAtomic(file, state);
 	const header = `## Watch "${name}": ${fresh.length} new source${fresh.length === 1 ? "" : "s"} since ${previousRun}`;
