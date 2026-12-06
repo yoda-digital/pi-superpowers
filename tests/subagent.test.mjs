@@ -21,6 +21,8 @@ import {
   buildChildArgs,
   buildChildTask,
   capText,
+  failureLabel,
+  failureText,
   childModelLabel,
   childNeedsWebTools,
   getFinalAnswer,
@@ -244,6 +246,31 @@ describe("capText", () => {
     const t0 = performance.now();
     for (let i = 0; i < 10; i++) capText(text, 50 * 1024);
     assert.ok(performance.now() - t0 < 200, "10 calls on 150 KB of CJK must be fast");
+  });
+});
+
+describe("failure text", () => {
+  const r = (over) => ({ exitCode: 1, stderr: "", output: "", ...over });
+
+  it("says the child was killed by a signal, with what it had written", () => {
+    const text = failureText(r({ exitSignal: "SIGKILL", stopReason: "toolUse", output: "partial answer" }));
+    assert.match(text, /killed by SIGKILL/);
+    assert.match(text, /partial answer/);
+  });
+
+  it("keeps the existing reasons: spawn error, timeout, error message, stderr", () => {
+    assert.match(failureText(r({ spawnError: "ENOENT" })), /could not start the child process: ENOENT/);
+    assert.match(failureText(r({ timedOut: true, exitSignal: "SIGTERM" })), /^timed out/);
+    assert.equal(failureText(r({ errorMessage: "rate limited", stderr: "x" })), "rate limited");
+    assert.equal(failureText(r({ stderr: " boom \n" })), "boom");
+  });
+
+  it("labels a failure 'failed' unless the model reported error or aborted", () => {
+    assert.equal(failureLabel(r({ stopReason: "toolUse", exitSignal: "SIGKILL" })), "failed");
+    assert.equal(failureLabel(r({ stopReason: "stop" })), "failed");
+    assert.equal(failureLabel(r({})), "failed");
+    assert.equal(failureLabel(r({ stopReason: "error" })), "error");
+    assert.equal(failureLabel(r({ stopReason: "aborted" })), "aborted");
   });
 });
 

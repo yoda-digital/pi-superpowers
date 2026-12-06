@@ -310,3 +310,37 @@ export function capText(text: string, cap: number): string {
 	while (end > 0 && (buf[end] & 0xc0) === 0x80) end--;
 	return `${buf.subarray(0, end).toString("utf8")}\n…[truncated ${buf.length - end} bytes]`;
 }
+
+/** What a failed child's result carries, as far as explaining the failure goes. */
+export interface ChildFailureFacts {
+	exitCode: number;
+	/** Set when the child was ended by a signal (SIGKILL from the OOM killer, a SIGTERM from elsewhere). */
+	exitSignal?: string;
+	stderr: string;
+	output: string;
+	stopReason?: string;
+	errorMessage?: string;
+	spawnError?: string;
+	timedOut?: boolean;
+}
+
+/** Why a child failed, for the parent model. */
+export function failureText(result: ChildFailureFacts): string {
+	if (result.spawnError) return `could not start the child process: ${result.spawnError}`;
+	if (result.timedOut) return `timed out${result.output ? `; partial output:\n\n${result.output}` : ""}`;
+	const reason = result.errorMessage || result.stderr.trim();
+	if (result.exitSignal) {
+		const detail = reason || (result.output ? `partial output:\n\n${result.output}` : "");
+		return `the child process was killed by ${result.exitSignal}${detail ? `; ${detail}` : ""}`;
+	}
+	return reason || result.output || "(no output)";
+}
+
+/**
+ * The word for a failed child: the model's own stop reason when it is a
+ * failure ("error", "aborted"), else "failed". A child killed mid-turn has a
+ * stop reason such as "toolUse" or "stop", which does not describe a failure.
+ */
+export function failureLabel(result: Pick<ChildFailureFacts, "stopReason">): string {
+	return result.stopReason === "error" || result.stopReason === "aborted" ? result.stopReason : "failed";
+}

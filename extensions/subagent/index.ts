@@ -38,6 +38,8 @@ import {
 	buildChildTask,
 	capText,
 	ChildEventCollector,
+	failureLabel,
+	failureText,
 	type ChildUsage,
 	type ChildUsageRecord,
 	type DisplayItem,
@@ -200,6 +202,8 @@ interface SingleResult {
 	errorMessage?: string;
 	spawnError?: string;
 	timedOut?: boolean;
+	/** Signal that ended the child (e.g. SIGKILL from the OOM killer), if any. */
+	exitSignal?: string;
 	step?: number;
 	items: DisplayItem[];
 	output: string;
@@ -234,12 +238,6 @@ function isFailedResult(result: SingleResult): boolean {
 		result.stopReason === "error" ||
 		result.stopReason === "aborted"
 	);
-}
-
-function failureText(result: SingleResult): string {
-	if (result.spawnError) return `could not start the child process: ${result.spawnError}`;
-	if (result.timedOut) return `timed out${result.output ? `; partial output:\n\n${result.output}` : ""}`;
-	return result.errorMessage || result.stderr.trim() || result.output || "(no output)";
 }
 
 /** Footer the parent model reads: how to continue this child, and what ran. */
@@ -436,6 +434,7 @@ async function runChild(dc: DispatchContext, req: ChildRequest, onUpdate?: OnRes
 		result.stderr = outcome.stderr.slice(-4000);
 		result.spawnError = outcome.spawnError;
 		result.timedOut = outcome.timedOut;
+		result.exitSignal = outcome.exitSignal ?? undefined;
 		result.sessionFile = findChildSessionFile(sessionDir, sessionId);
 		if (outcome.aborted) throw new Error("Subagent was aborted");
 		return result;
@@ -775,7 +774,7 @@ export default function (pi: ExtensionAPI) {
 				const summaries = results.map((r) => {
 					const failed = isFailedResult(r);
 					const body = failed ? failureText(r) : r.output || "(no output)";
-					const status = failed ? `failed${r.stopReason && r.stopReason !== "stop" ? ` (${r.stopReason})` : ""}` : "completed";
+					const status = failed ? (failureLabel(r) === "failed" ? "failed" : `failed (${failureLabel(r)})`) : "completed";
 					return `### [${r.agent}] ${status}\n\n${body}\n\n${resultFooter(r)}`;
 				});
 				return done(`Parallel: ${successCount}/${results.length} succeeded\n\n${summaries.join("\n\n---\n\n")}`, results);
@@ -788,7 +787,7 @@ export default function (pi: ExtensionAPI) {
 				(partial) => onUpdate?.({ content: [{ type: "text", text: partial.output || "(running...)" }], details: makeDetails([partial]) }),
 			);
 			if (isFailedResult(result)) {
-				return done(`Agent ${result.stopReason || "failed"}: ${failureText(result)}\n\n${resultFooter(result)}`, [result], true);
+				return done(`Agent ${failureLabel(result)}: ${failureText(result)}\n\n${resultFooter(result)}`, [result], true);
 			}
 			return done(`${result.output || "(no output)"}\n\n${resultFooter(result)}`, [result]);
 		},
