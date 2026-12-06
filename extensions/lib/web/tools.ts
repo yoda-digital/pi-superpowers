@@ -6,6 +6,7 @@
  * No runtime imports from Pi, so the tests exercise this exact code.
  */
 
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TavilyClient, TavilyResult } from "./tavily.ts";
@@ -301,8 +302,24 @@ export interface WatchDetails {
 	results: ResultSummary[];
 }
 
+/** Trimmed, lower-cased, whitespace-collapsed: two spellings of one query are one watch. */
+export function normalizeWatchQuery(query: string): string {
+	return query.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+/**
+ * The state-file name for a watch. A derived name is a readable slug plus a
+ * short hash of the normalised query, so queries without Latin letters, or
+ * sharing a long prefix, never collide.
+ */
 export function watchName(query: string, name?: string): string {
-	const n = name?.trim() || query.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "watch";
+	let n = name?.trim();
+	if (!n) {
+		const normalized = normalizeWatchQuery(query);
+		const hash = createHash("sha256").update(normalized).digest("hex").slice(0, 8);
+		const slug = normalized.replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 50).replace(/-+$/, "");
+		n = `${slug || "watch"}-${hash}`;
+	}
 	if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(n)) throw new WebInputError('`name` may contain only letters, digits, ".", "_" and "-".');
 	return n;
 }
@@ -329,11 +346,20 @@ export async function runWatch(
 	const chars = intIn(p.max_chars, 0, 100_000, DEFAULT_SNIPPET_CHARS);
 	mkdirSync(env.stateDir, { recursive: true });
 
+	const notices: string[] = [];
+	if (state && normalizeWatchQuery(state.query) !== normalizeWatchQuery(p.query)) {
+		notices.push(
+			`Query changed: this watch tracked "${state.query}" (last run ${state.lastRun}). Its history was discarded and a new baseline was started for "${p.query.trim()}".`,
+		);
+		state = null;
+	}
+
 	if (!state) {
 		state = { name, query: p.query.trim(), created: stamp, lastRun: stamp, seen: Object.fromEntries(results.map((r) => [r.url, stamp])) };
 		writeFileSync(file, JSON.stringify(state, null, 2));
+		const notice = notices.map((n) => `${n}\n\n`).join("");
 		return {
-			text: `## Watch "${name}": baseline — ${results.length} sources recorded\n\nLater calls with the same name report only sources not seen before.\n\n${formatResults(results, chars)}\n`,
+			text: `## Watch "${name}": baseline — ${results.length} sources recorded\n\n${notice}Later calls with the same name report only sources not seen before.\n\n${formatResults(results, chars)}\n`,
 			details: { name, baseline: true, results: results.map(summary) },
 		};
 	}

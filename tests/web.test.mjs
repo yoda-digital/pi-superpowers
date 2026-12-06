@@ -18,7 +18,7 @@ import {
   saveTavilyKey,
   tavilyKeyFile,
 } from "../extensions/lib/web/tavily.ts";
-import { runFetch, runSearch, runVerify, runWatch, WebInputError } from "../extensions/lib/web/tools.ts";
+import { runFetch, runSearch, runVerify, runWatch, watchName, WebInputError } from "../extensions/lib/web/tools.ts";
 
 const KEY = "tvly-test";
 
@@ -239,8 +239,36 @@ describe("web_watch", () => {
   it("derives a safe name from the query and rejects unsafe ones", async () => {
     const stateDir = join(dir, "watch");
     const t = fakeTavily(searchRoute());
-    await runWatch(t.client, { query: "AI Act / news!" }, { stateDir, now: () => new Date() });
-    assert.ok(existsSync(join(stateDir, "ai-act-news.json")));
+    const { details } = await runWatch(t.client, { query: "AI Act / news!" }, { stateDir, now: () => new Date() });
+    assert.match(details.name, /^ai-act-news-[0-9a-f]{8}$/);
+    assert.ok(existsSync(join(stateDir, `${details.name}.json`)));
     await assert.rejects(runWatch(t.client, { query: "x", name: "../evil" }, { stateDir, now: () => new Date() }), WebInputError);
+  });
+
+  it("derived names carry a hash of the normalised query, so different queries never share a baseline", () => {
+    const names = ["Новости Молдовы", "日本のニュース", "x".repeat(70) + " one", "x".repeat(70) + " two"].map((q) => watchName(q));
+    assert.equal(new Set(names).size, names.length, names.join(" "));
+    for (const n of names) assert.match(n, /^[A-Za-z0-9][A-Za-z0-9._-]*$/);
+    assert.match(names[0], /^watch-[0-9a-f]{8}$/);
+    // The same query, differently spaced or cased, keeps its name.
+    assert.equal(watchName("  AI   act news "), watchName("ai act NEWS"));
+    // An explicit name is used as given.
+    assert.equal(watchName("anything", "mine"), "mine");
+  });
+
+  it("a different query under an existing name starts a fresh baseline and says so", async () => {
+    const stateDir = join(dir, "watch");
+    let t = fakeTavily(searchRoute([result(1)]));
+    await runWatch(t.client, { query: "first topic", name: "shared" }, { stateDir, now: now("2026-01-01T00:00:00Z") });
+    t = fakeTavily(searchRoute([result(1), result(2)]));
+    const out = await runWatch(t.client, { query: "second topic", name: "shared" }, { stateDir, now: now("2026-01-02T00:00:00Z") });
+    assert.equal(out.details.baseline, true);
+    assert.match(out.text, /query changed/i);
+    assert.match(out.text, /first topic/);
+    assert.match(out.text, /baseline — 2 sources/);
+    const stored = JSON.parse(readFileSync(join(stateDir, "shared.json"), "utf8"));
+    assert.equal(stored.query, "second topic");
+    assert.deepEqual(Object.keys(stored.seen).sort(), ["https://site1.example/page1", "https://site2.example/page2"]);
+    assert.equal(stored.created, "2026-01-02T00:00:00.000Z");
   });
 });
