@@ -5,7 +5,8 @@
  * No runtime imports from Pi, so the tests exercise this exact code.
  */
 
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 const API = "https://api.tavily.com";
@@ -53,8 +54,17 @@ export function saveTavilyKey(keyFile: string, key: string): void {
 	const dir = dirname(keyFile);
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	chmodSync(dir, 0o700);
-	writeFileSync(keyFile, `# Tavily API key for pi-superpowers web tools\n${TAVILY_KEY_ENV}=${trimmed}\n`, { mode: 0o600 });
-	chmodSync(keyFile, 0o600);
+	// Write a fresh 0600 file next to the target and rename it into place, so
+	// the key never sits in an existing file with looser permissions.
+	const tmp = join(dir, `.tavily.env.tmp-${process.pid}-${randomBytes(4).toString("hex")}`);
+	try {
+		writeFileSync(tmp, `# Tavily API key for pi-superpowers web tools\n${TAVILY_KEY_ENV}=${trimmed}\n`, { mode: 0o600, flag: "wx" });
+		chmodSync(tmp, 0o600);
+		renameSync(tmp, keyFile);
+	} catch (err) {
+		rmSync(tmp, { force: true });
+		throw err;
+	}
 }
 
 // ---------------------------------------------------------------------------

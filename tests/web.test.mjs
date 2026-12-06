@@ -97,6 +97,18 @@ describe("Tavily key", () => {
     assert.equal(resolveTavilyKey({}, file), "tvly-second");
   });
 
+  it("saveTavilyKey replaces an existing, looser file atomically (temp file + rename)", () => {
+    const file = tavilyKeyFile(dir);
+    mkdirSync(join(dir, "superpowers"), { recursive: true });
+    writeFileSync(file, "TAVILY_API_KEY=tvly-old\n", { mode: 0o644 });
+    const before = statSync(file).ino;
+    saveTavilyKey(file, "tvly-rotated");
+    assert.notEqual(statSync(file).ino, before, "the key must land in a new file, never in the old 0644 one");
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    assert.equal(resolveTavilyKey({}, file), "tvly-rotated");
+    assert.deepEqual(readdirSync(join(dir, "superpowers")), ["tavily.env"]);
+  });
+
   it("rejects keys that are not Tavily keys", () => {
     assert.throws(() => saveTavilyKey(tavilyKeyFile(dir), "sk-something"), WebConfigError);
   });
