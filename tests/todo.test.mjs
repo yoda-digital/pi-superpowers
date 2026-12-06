@@ -181,6 +181,49 @@ describe("reconstructTodoState", () => {
     assert.deepEqual(reconstructTodoState([]), { todos: [], nextId: 1 });
     assert.deepEqual(reconstructTodoState([entry("todo", undefined)]), { todos: [], nextId: 1 });
   });
+
+  it("ignores failed todo results (Pi writes details: {}) and keeps the last valid snapshot", () => {
+    const d1 = run(add("a"), add("b")).details;
+    const failed = { type: "message", message: { role: "toolResult", toolName: "todo", isError: true, details: {} } };
+    const state = reconstructTodoState([entry("todo", d1), failed]);
+    assert.deepEqual(state.todos.map((t) => t.text), ["a", "b"]);
+    assert.equal(state.nextId, 3);
+    // The branch keeps working after the failed call.
+    assert.equal(apply(state, add("c")).state.todos.length, 3);
+  });
+
+  it("ignores an error result even when its details look valid", () => {
+    const d1 = run(add("a")).details;
+    const errored = { type: "message", message: { role: "toolResult", toolName: "todo", isError: true, details: { todos: [], nextId: 1 } } };
+    assert.deepEqual(reconstructTodoState([entry("todo", d1), errored]).todos.map((t) => t.text), ["a"]);
+  });
+
+  it("ignores details without an array of todos and an integer nextId", () => {
+    const d1 = run(add("a")).details;
+    for (const bad of [{}, { todos: [] }, { nextId: 2 }, { todos: "x", nextId: 2 }, { todos: [], nextId: 1.5 }, { todos: [], nextId: "2" }]) {
+      const state = reconstructTodoState([entry("todo", d1), entry("todo", bad)]);
+      assert.deepEqual(state.todos.map((t) => t.text), ["a"], JSON.stringify(bad));
+      assert.equal(state.nextId, 2);
+    }
+  });
+});
+
+describe("applyTodoAction with a corrupt state", () => {
+  const cases = [["{}", {}], ["undefined fields", { todos: undefined, nextId: undefined }], ["null", null], ["undefined", undefined], ["NaN nextId", { todos: [], nextId: NaN }]];
+  for (const [label, bad] of cases) {
+    it(`does not throw and recovers from ${label}`, () => {
+      const r = apply(bad, add("x"));
+      assert.deepEqual(r.state.todos.map((t) => t.text), ["x"]);
+      assert.ok(Number.isInteger(r.state.nextId));
+      assert.equal(apply(bad, { action: "list" }).text, "No todos");
+    });
+  }
+
+  it("never reuses an id when nextId is behind the existing todos", () => {
+    const todos = run(add("a"), add("b")).state.todos;
+    const r = apply({ todos, nextId: 1 }, add("c"));
+    assert.deepEqual(r.state.todos.map((t) => t.id), [1, 2, 3]);
+  });
 });
 
 describe("summarizeTodos", () => {

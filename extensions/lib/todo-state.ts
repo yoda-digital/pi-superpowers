@@ -91,7 +91,30 @@ function updateTodo(state: TodoState, id: number, patch: Partial<Todo>): TodoSta
 	return { ...state, todos: state.todos.map((t) => (t.id === id ? { ...t, ...patch } : t)) };
 }
 
-export function applyTodoAction(state: TodoState, params: TodoActionParams, now: number = Date.now()): TodoActionResult {
+/** True when `value` has the shape every todo snapshot must have. */
+export function isTodoSnapshot(value: unknown): value is TodoState {
+	const v = value as Partial<TodoState> | null | undefined;
+	return !!v && typeof v === "object" && Array.isArray(v.todos) && Number.isInteger(v.nextId);
+}
+
+/**
+ * Coerce whatever state the extension holds into a usable one: a corrupt
+ * snapshot must never brick the branch. Non-object todo entries are dropped and
+ * `nextId` is kept ahead of every existing id so ids are never reused.
+ */
+export function normalizeTodoState(state: unknown): TodoState {
+	if (!state || typeof state !== "object") return EMPTY_TODO_STATE;
+	const s = state as Partial<TodoState>;
+	const isTodo = (t: unknown): t is Todo => !!t && typeof t === "object" && Number.isInteger((t as Todo).id);
+	const todos = Array.isArray(s.todos) ? (s.todos.every(isTodo) ? s.todos : s.todos.filter(isTodo)) : [];
+	const maxId = todos.reduce((m, t) => Math.max(m, t.id), 0);
+	const nextId = Number.isInteger(s.nextId) && (s.nextId as number) > maxId ? (s.nextId as number) : maxId + 1;
+	if (todos === s.todos && nextId === s.nextId) return state as TodoState;
+	return { todos, nextId };
+}
+
+export function applyTodoAction(rawState: TodoState, params: TodoActionParams, now: number = Date.now()): TodoActionResult {
+	const state = normalizeTodoState(rawState);
 	const action = params.action as Action;
 
 	// Actions that take an id share the same validation.
@@ -178,11 +201,17 @@ export function applyTodoAction(state: TodoState, params: TodoActionParams, now:
 export function reconstructTodoState(entries: Iterable<unknown>): TodoState {
 	let state: TodoState = EMPTY_TODO_STATE;
 	for (const entry of entries) {
-		const e = entry as { type?: string; message?: { role?: string; toolName?: string; details?: TodoDetails } };
+		const e = entry as {
+			type?: string;
+			message?: { role?: string; toolName?: string; isError?: boolean; details?: unknown };
+		};
 		if (e?.type !== "message") continue;
 		const msg = e.message;
-		if (msg?.role !== "toolResult" || msg.toolName !== "todo" || !msg.details) continue;
-		state = { todos: msg.details.todos, nextId: msg.details.nextId };
+		if (msg?.role !== "toolResult" || msg.toolName !== "todo") continue;
+		// Pi stores every failed tool call (bad arguments, abort, hook block,
+		// throw) with `details: {}`; such results carry no snapshot.
+		if (msg.isError || !isTodoSnapshot(msg.details)) continue;
+		state = normalizeTodoState({ todos: msg.details.todos, nextId: msg.details.nextId });
 	}
 	return state;
 }
