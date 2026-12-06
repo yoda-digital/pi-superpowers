@@ -10,7 +10,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { isValidChildSessionId } from "./subagent-child.ts";
-import type { PromptMode } from "./subagent-config.ts";
+import { MAX_TIMEOUT_MS, type PromptMode } from "./subagent-config.ts";
 
 export interface ChildRunOptions {
 	command: string;
@@ -142,7 +142,7 @@ export function runChildProcess(opts: ChildRunOptions): Promise<ChildRunOutcome>
 			timeoutTimer = setTimeout(() => {
 				outcome.timedOut = true;
 				stop();
-			}, opts.timeoutMs);
+			}, Math.min(opts.timeoutMs, MAX_TIMEOUT_MS));
 		}
 		if (opts.signal) {
 			if (opts.signal.aborted) onAbort();

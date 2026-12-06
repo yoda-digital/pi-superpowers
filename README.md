@@ -171,7 +171,7 @@ A child that runs longer than `timeoutMinutes` gets SIGTERM, then SIGKILL, and i
 }
 ```
 
-Without the file you get no tiers (everything runs on the session model), 4 children at once, at most 8 tasks per parallel call, a 60-minute timeout, 14 days of retention and the `full` prompt mode for every model (see [Lean prompts for local models](#lean-prompts-for-local-models)). A timeout of 0 turns it off, and 0 days keeps child sessions forever. `/subagent-models` writes the tiers for you from the models Pi knows about. If you run one local model server, set `concurrency` to the number of requests it really serves in parallel. Extra children just wait in its queue.
+Without the file you get no tiers (everything runs on the session model), 4 children at once, at most 8 tasks per parallel call, a 60-minute timeout, 14 days of retention and the `full` prompt mode for every model (see [Lean prompts for local models](#lean-prompts-for-local-models)). A timeout of 0 turns it off; the longest timeout is 35791 minutes (about 24.8 days, the most a Node timer can hold), and a larger value is clamped to it. 0 days keeps child sessions forever. A numeric setting that isn't a whole number in range (`"2"`, `0` for `concurrency`, `0.5` minutes) falls back to its default, and the subagent result starts with a warning that names it. `/subagent-models` writes the tiers for you from the models Pi knows about. If you run one local model server, set `concurrency` to the number of requests it really serves in parallel. Extra children just wait in its queue.
 
 ### Agent definitions
 

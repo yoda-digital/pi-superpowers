@@ -32,6 +32,7 @@ import {
 } from "../extensions/lib/subagent-child.ts";
 import {
   DEFAULT_SETTINGS,
+  MAX_TIMEOUT_MINUTES,
   TIERS,
   loadSettings,
   normalizeSettings,
@@ -336,6 +337,42 @@ describe("settings", () => {
     assert.match(loadSettings(file).warnings[0], /promptMode\.default/);
   });
 
+  it("timeoutMinutes: clamped to what setTimeout can hold, with a warning", () => {
+    assert.equal(MAX_TIMEOUT_MINUTES, Math.floor((2 ** 31 - 1) / 60_000));
+    const problems = [];
+    assert.equal(normalizeSettings({ timeoutMinutes: 36000 }, problems).timeoutMinutes, MAX_TIMEOUT_MINUTES);
+    assert.equal(problems.length, 1);
+    assert.match(problems[0], /timeoutMinutes/);
+  });
+
+  it("timeoutMinutes: a value in (0, 1) is invalid, not 'no timeout'", () => {
+    const problems = [];
+    assert.equal(normalizeSettings({ timeoutMinutes: 0.5 }, problems).timeoutMinutes, DEFAULT_SETTINGS.timeoutMinutes);
+    assert.equal(problems.length, 1);
+    assert.match(problems[0], /timeoutMinutes/);
+  });
+
+  it("every invalid numeric setting falls back to its default with a warning; valid ones, and 0 where allowed, do not warn", () => {
+    const problems = [];
+    const s = normalizeSettings({ concurrency: 0, maxParallelTasks: "9", sessionRetentionDays: -1, timeoutMinutes: "60" }, problems);
+    assert.equal(s.concurrency, DEFAULT_SETTINGS.concurrency);
+    assert.equal(s.maxParallelTasks, DEFAULT_SETTINGS.maxParallelTasks);
+    assert.equal(s.sessionRetentionDays, DEFAULT_SETTINGS.sessionRetentionDays);
+    assert.equal(s.timeoutMinutes, DEFAULT_SETTINGS.timeoutMinutes);
+    assert.equal(problems.length, 4);
+    for (const field of ["concurrency", "maxParallelTasks", "sessionRetentionDays", "timeoutMinutes"]) {
+      assert.ok(problems.some((p) => p.startsWith(field)), field);
+    }
+    const quiet = [];
+    normalizeSettings({ concurrency: 2, maxParallelTasks: 3, timeoutMinutes: 0, sessionRetentionDays: 0 }, quiet);
+    assert.deepEqual(quiet, []);
+    const file = join(scratch, "numeric-warn.json");
+    writeFileSync(file, JSON.stringify({ concurrency: "2" }));
+    const r = loadSettings(file);
+    assert.equal(r.error, undefined);
+    assert.match(r.warnings[0], /concurrency/);
+  });
+
   it("invalid promptMode parts are non-fatal warnings, not an error", () => {
     const file = join(scratch, "prompt-mode-warn.json");
     writeFileSync(file, JSON.stringify({ tiers: { top: "x/y" }, promptMode: { default: "brief" } }));
@@ -579,6 +616,12 @@ describe("runChildProcess", () => {
     const { outcome } = await runFake("hang", { timeoutMs: 300 });
     assert.equal(outcome.timedOut, true);
     assert.equal(outcome.exitSignal, "SIGTERM");
+  });
+
+  it("a timeout beyond setTimeout's maximum does not kill the child at once", async () => {
+    const { outcome } = await runFake("ok", { timeoutMs: 2_160_000_000 });
+    assert.equal(outcome.timedOut, false);
+    assert.equal(outcome.exitCode, 0);
   });
 
   it("escalates to SIGKILL when the child ignores SIGTERM", async () => {

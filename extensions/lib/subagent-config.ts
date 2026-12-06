@@ -95,15 +95,39 @@ function normalizePromptMode(raw: unknown, problems: string[]): PromptModeSettin
 	return result;
 }
 
-function positiveInt(value: unknown, fallback: number, { allowZero = false } = {}): number {
-	if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
-	const n = Math.floor(value);
-	return n > 0 || (allowZero && n === 0) ? n : fallback;
+/** setTimeout holds at most 2^31-1 ms; Node turns a longer delay into 1 ms, which would kill every child at once. */
+export const MAX_TIMEOUT_MS = 2 ** 31 - 1;
+export const MAX_TIMEOUT_MINUTES = Math.floor(MAX_TIMEOUT_MS / 60_000);
+
+/**
+ * A whole number setting. Absent: the fallback, silently. Anything else that is
+ * not a number >= 1 (or 0 when allowed) is reported and falls back; a value
+ * above `max` is reported and clamped. Fractions above 1 round down.
+ */
+function positiveInt(
+	field: string,
+	value: unknown,
+	fallback: number,
+	problems: string[],
+	{ allowZero = false, max }: { allowZero?: boolean; max?: number } = {},
+): number {
+	if (value === undefined) return fallback;
+	const valid = typeof value === "number" && Number.isFinite(value) && (value >= 1 || (allowZero && value === 0));
+	if (!valid) {
+		problems.push(`${field} must be a whole number ${allowZero ? ">= 0 (0 disables it)" : ">= 1"}, got ${JSON.stringify(value)}`);
+		return fallback;
+	}
+	const n = Math.floor(value as number);
+	if (max !== undefined && n > max) {
+		problems.push(`${field} ${n} is above the maximum ${max}; using ${max}`);
+		return max;
+	}
+	return n;
 }
 
 /**
  * Validate a parsed settings object; unknown or malformed fields fall back to defaults.
- * Invalid promptMode parts are also reported through `problems`, one message each.
+ * Invalid numeric fields and promptMode parts are also reported through `problems`, one message each.
  */
 export function normalizeSettings(raw: unknown, problems: string[] = []): SubagentSettings {
 	const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
@@ -115,10 +139,13 @@ export function normalizeSettings(raw: unknown, problems: string[] = []): Subage
 	}
 	return {
 		tiers,
-		concurrency: positiveInt(obj.concurrency, DEFAULT_SETTINGS.concurrency),
-		maxParallelTasks: positiveInt(obj.maxParallelTasks, DEFAULT_SETTINGS.maxParallelTasks),
-		timeoutMinutes: positiveInt(obj.timeoutMinutes, DEFAULT_SETTINGS.timeoutMinutes, { allowZero: true }),
-		sessionRetentionDays: positiveInt(obj.sessionRetentionDays, DEFAULT_SETTINGS.sessionRetentionDays, {
+		concurrency: positiveInt("concurrency", obj.concurrency, DEFAULT_SETTINGS.concurrency, problems),
+		maxParallelTasks: positiveInt("maxParallelTasks", obj.maxParallelTasks, DEFAULT_SETTINGS.maxParallelTasks, problems),
+		timeoutMinutes: positiveInt("timeoutMinutes", obj.timeoutMinutes, DEFAULT_SETTINGS.timeoutMinutes, problems, {
+			allowZero: true,
+			max: MAX_TIMEOUT_MINUTES,
+		}),
+		sessionRetentionDays: positiveInt("sessionRetentionDays", obj.sessionRetentionDays, DEFAULT_SETTINGS.sessionRetentionDays, problems, {
 			allowZero: true,
 		}),
 		promptMode: normalizePromptMode(obj.promptMode, problems),
