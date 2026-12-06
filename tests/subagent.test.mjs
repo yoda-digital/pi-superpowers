@@ -402,6 +402,15 @@ describe("settings", () => {
     assert.match(problems[0], /timeoutMinutes/);
   });
 
+  it("a clamped timeoutMinutes says it was clamped; the prefix never claims a default for it", () => {
+    const file = join(scratch, "prefix-clamp.json");
+    writeFileSync(file, JSON.stringify({ timeoutMinutes: 36000, concurrency: 0 }));
+    const prefix = settingsResultPrefix(loadSettings(file));
+    assert.match(prefix, new RegExp(`timeoutMinutes 36000[^;]*clamped to the maximum \\(${MAX_TIMEOUT_MINUTES} minutes\\)`));
+    assert.match(prefix, /concurrency[^;]*default 4 used/);
+    assert.doesNotMatch(prefix, /default used for those parts/);
+  });
+
   it("timeoutMinutes: a value in (0, 1) is invalid, not 'no timeout'", () => {
     const problems = [];
     assert.equal(normalizeSettings({ timeoutMinutes: 0.5 }, problems).timeoutMinutes, DEFAULT_SETTINGS.timeoutMinutes);
