@@ -7,7 +7,7 @@
  * The runner is driven end to end against tests/fixtures/fake-pi.mjs.
  */
 
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,6 +40,7 @@ import {
   subagentModelsRefusal,
 } from "../extensions/lib/subagent-config.ts";
 import {
+  childProjectTrusted,
   childSessionDir,
   findChildSession,
   findChildSessionFile,
@@ -713,6 +714,28 @@ describe("path helpers", () => {
     assert.equal(isPathInside("/w/app-other", "/w/app"), false);
     assert.equal(isPathInside("/w", "/w/app"), false);
     assert.equal(isPathInside("/w/app/../elsewhere", "/w/app"), false);
+  });
+
+  it("childProjectTrusted: a cwd that leaves the trusted project through a symlink is not trusted", () => {
+    const proj = join(scratch, "trust-proj");
+    const other = join(scratch, "trust-other");
+    mkdirSync(join(proj, "src"), { recursive: true });
+    mkdirSync(other, { recursive: true });
+    symlinkSync(other, join(proj, "vendored"));
+    assert.equal(childProjectTrusted(true, join(proj, "src"), proj), true);
+    assert.equal(childProjectTrusted(true, proj, proj), true);
+    assert.equal(childProjectTrusted(false, join(proj, "src"), proj), false, "an untrusted parent passes no trust");
+    assert.equal(childProjectTrusted(true, join(proj, "vendored"), proj), false, "the symlink resolves outside the project");
+    assert.equal(childProjectTrusted(true, join(proj, "missing"), proj), false, "an unresolvable path is not trusted");
+  });
+
+  it("childProjectTrusted: a trusted project reached through a symlink still covers its own subdirectories", () => {
+    const real = join(scratch, "trust-real");
+    mkdirSync(join(real, "pkg"), { recursive: true });
+    const link = join(scratch, "trust-link");
+    symlinkSync(real, link);
+    assert.equal(childProjectTrusted(true, join(link, "pkg"), link), true);
+    assert.equal(childProjectTrusted(true, join(real, "pkg"), link), true);
   });
 
   it("isDirectory: false for files and missing paths", () => {

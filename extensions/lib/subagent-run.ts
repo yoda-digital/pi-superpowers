@@ -357,3 +357,19 @@ export function buildSubagentRecap(children: ResumableChild[]): string | null {
 		...children.map((c) => `- ${c.id} (${c.agent}${c.failed ? ", failed" : ""}): ${c.task}`),
 	].join("\n");
 }
+
+/**
+ * Whether a child running in `cwd` inherits the parent's project trust. The
+ * child's Pi resolves its cwd to the real path and Pi stores trust by
+ * canonical path, so compare real paths: a symlink inside the project that
+ * points elsewhere must not carry the parent's trust there. A path that
+ * cannot be resolved is not trusted.
+ */
+export function childProjectTrusted(parentTrusted: boolean, cwd: string, parentCwd: string): boolean {
+	if (!parentTrusted) return false;
+	try {
+		return isPathInside(fs.realpathSync(cwd), fs.realpathSync(parentCwd));
+	} catch {
+		return false;
+	}
+}

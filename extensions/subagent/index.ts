@@ -59,12 +59,12 @@ import {
 } from "../lib/subagent-config.ts";
 import {
 	buildSubagentRecap,
+	childProjectTrusted,
 	childSessionDir,
 	collectResumableChildren,
 	findChildSession,
 	findChildSessionFile,
 	isDirectory,
-	isPathInside,
 	pruneChildSessions,
 	settleChildRun,
 	recordChildStart,
@@ -418,7 +418,7 @@ async function runChild(dc: DispatchContext, req: ChildRequest, onUpdate?: OnRes
 			promptMode,
 			session: { dir: sessionDir, id: sessionId },
 			// The parent's trust covers its own project, not a directory elsewhere that the model named.
-			projectTrusted: dc.projectTrusted && isPathInside(cwd, dc.cwd),
+			projectTrusted: childProjectTrusted(dc.projectTrusted, cwd, dc.cwd),
 			systemPromptFile: tmp?.filePath,
 			webExtensionPath: WEB_EXTENSION_PATH,
 		});
