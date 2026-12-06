@@ -106,7 +106,8 @@ export function normalizeTodoState(state: unknown): TodoState {
 	if (!state || typeof state !== "object") return EMPTY_TODO_STATE;
 	const s = state as Partial<TodoState>;
 	const isTodo = (t: unknown): t is Todo => !!t && typeof t === "object" && Number.isInteger((t as Todo).id);
-	const todos = Array.isArray(s.todos) ? (s.todos.every(isTodo) ? s.todos : s.todos.filter(isTodo)) : [];
+	const raw: unknown[] | undefined = Array.isArray(s.todos) ? s.todos : undefined;
+	const todos: Todo[] = !raw ? [] : raw.every(isTodo) ? (raw as Todo[]) : raw.filter(isTodo);
 	const maxId = todos.reduce((m, t) => Math.max(m, t.id), 0);
 	const nextId = Number.isInteger(s.nextId) && (s.nextId as number) > maxId ? (s.nextId as number) : maxId + 1;
 	if (todos === s.todos && nextId === s.nextId) return state as TodoState;
