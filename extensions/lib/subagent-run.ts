@@ -420,3 +420,14 @@ export async function runPool<TIn, TOut>(
 	if (nextIndex < items.length) throw new Error("Subagent was aborted");
 	return results;
 }
+
+/**
+ * Why a found child cannot be resumed, or undefined when it can. Pi writes a
+ * session file only once a message exists, so a child that exited at startup
+ * (unknown model, no models available) leaves a meta file and no session; Pi
+ * would quietly start an empty session under that id and report it resumed.
+ */
+export function childResumeRefusal(found: { dir: string; meta: ChildSessionMeta }): string | undefined {
+	if (findChildSessionFile(found.dir, found.meta.id)) return undefined;
+	return `Cannot resume ${found.meta.id}: this subagent never started (it has no session, so there is no context to continue). Dispatch a fresh subagent instead.`;
+}

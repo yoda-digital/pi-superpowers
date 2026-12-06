@@ -42,6 +42,7 @@ import {
 } from "../extensions/lib/subagent-config.ts";
 import {
   childProjectTrusted,
+  childResumeRefusal,
   childSessionDir,
   findChildSession,
   findChildSessionFile,
@@ -723,6 +724,18 @@ describe("child session store", () => {
     writeFileSync(join(dir, "2026-10-10T10-00-00-000Z_impl-1.jsonl"), "");
     assert.equal(findChildSessionFile(dir, "impl-1"), join(dir, "2026-10-10T10-00-00-000Z_impl-1.jsonl"));
     assert.equal(findChildSessionFile(dir, "impl-9"), undefined);
+  });
+
+  it("refuses to resume a child that has a meta file but never wrote a session (it exited before its first prompt)", () => {
+    const dir = childSessionDir(root, "parent-resume-check");
+    const meta = { id: "impl-early-exit", agent: "implementer", cwd: scratch, createdAt: "2026-01-01T00:00:00Z" };
+    writeChildMeta(dir, meta);
+    const refusal = childResumeRefusal({ dir, meta });
+    assert.match(refusal, /impl-early-exit/);
+    assert.match(refusal, /never started|no session/);
+    assert.match(refusal, /fresh/);
+    writeFileSync(join(dir, "2026-10-10T10-00-00-000Z_impl-early-exit.jsonl"), "{}\n");
+    assert.equal(childResumeRefusal({ dir, meta }), undefined);
   });
 
   it("prunes parent directories older than the retention period", () => {

@@ -60,6 +60,7 @@ import {
 import {
 	buildSubagentRecap,
 	childProjectTrusted,
+	childResumeRefusal,
 	childSessionDir,
 	collectResumableChildren,
 	findChildSession,
@@ -659,6 +660,8 @@ export default function (pi: ExtensionAPI) {
 			if (hasResume && params.resume) {
 				const found = findChildSession(sessionsRoot(), childSessionDir(sessionsRoot(), dc.parentSessionId), params.resume);
 				if (!found) return done(`No subagent with id "${params.resume}" to resume. Dispatch a fresh one instead.`, [], true);
+				const noSession = childResumeRefusal(found);
+				if (noSession) return done(noSession, [], true);
 				const agent = discoverAgents(ctx.cwd, "both", { loadProject }).agents.find((a) => a.name === found.meta.agent);
 				if (!agent) {
 					return done(
