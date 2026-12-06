@@ -51,6 +51,7 @@ import {
 	MAX_OPTIONS,
 	MIN_BOXED_WIDTH,
 	normalizeAskParams,
+	precheckAsk,
 	previewText,
 	reduceAsk,
 	renderAsk,
@@ -85,6 +86,9 @@ const kit: TextKit = {
 	truncate: (text, width) => truncateToWidth(text, width),
 	wrap: wrapTextWithAnsi,
 };
+
+/** Transcript chips are capped by terminal width, not UTF-16 units. */
+const chipTruncate = (text: string, width: number) => truncateToWidth(text, width, "…");
 
 const askTheme = (theme: Theme): AskTheme => ({
 	fg: (token, text) => theme.fg(token as ThemeColor, text),
@@ -263,8 +267,8 @@ export default function (pi: ExtensionAPI) {
 				};
 			};
 
-			if (spec.options.length < 2) return reply({ kind: "dismissed" }, "ask_user needs at least two non-empty options.");
-			if (!ctx.hasUI) return reply({ kind: "dismissed" }, "No interactive user is attached. Ask the question in your reply instead.");
+			const early = precheckAsk(spec, { hasUI: ctx.hasUI, aborted: signal?.aborted === true });
+			if (early) return reply(early.outcome, early.override);
 			if (ctx.mode !== "tui") return reply(await askWithDialogs(ctx, spec, signal));
 
 			let card: AskCard | undefined;
@@ -297,11 +301,11 @@ export default function (pi: ExtensionAPI) {
 			// One line in the transcript, however long the answer; the model has the full text.
 			const more = (n: number) => (n > 0 ? theme.fg("dim", ` (+${n} line${n === 1 ? "" : "s"})`) : "");
 			if (o.kind === "custom") {
-				const p = previewText(o.text);
+				const p = previewText(o.text, 80, chipTruncate);
 				return new Text(`${theme.fg("success", "✓ ")}${theme.fg("accent", `"${p.line}"`)}${more(p.moreLines)}${theme.fg("dim", "  typed")}`, 0, 0);
 			}
 			const labels = o.indices.map((i) => d.spec.options[i]?.label ?? "?").join(theme.fg("dim", " · "));
-			const n = o.note ? previewText(o.note) : undefined;
+			const n = o.note ? previewText(o.note, 80, chipTruncate) : undefined;
 			const note = n ? `\n  ${theme.fg("muted", `note: ${n.line}`)}${more(n.moreLines)}` : "";
 			return new Text(`${theme.fg("success", "✓ ")}${theme.fg("accent", theme.bold(labels))}${note}`, 0, 0);
 		},

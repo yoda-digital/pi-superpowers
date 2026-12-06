@@ -20,12 +20,20 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO_URL="https://github.com/obra/superpowers.git"
 
+usage() { echo "usage: bash scripts/sync-upstream.sh [--check] [ref]" >&2; exit 2; }
+
+# Only --check is a flag; anything else starting with - would reach git as an
+# option (git archive --output=… writes a file), so it is refused here.
 check=0
 ref=""
 for arg in "$@"; do
 	case "$arg" in
 		--check) check=1 ;;
-		*) ref="$arg" ;;
+		-*) echo "error: unknown option $arg" >&2; usage ;;
+		*)
+			[[ -z "$ref" ]] || { echo "error: at most one ref (got $ref and $arg)" >&2; usage; }
+			ref="$arg"
+			;;
 	esac
 done
 if [[ -z "$ref" ]]; then
@@ -37,15 +45,20 @@ trap 'rm -rf "$work"' EXIT
 
 # Build the vendored tree for $ref (upstream skills/ plus the Pi overlay) in
 # $work/skills and set $commit. Shared by the write path and --check.
+# The ref is resolved to a commit id first and only that id reaches git archive.
 build_tree() {
+	local repo
 	if [[ -n "${SUPERPOWERS_SRC:-}" ]]; then
-		git -C "$SUPERPOWERS_SRC" archive --format=tar "$ref" skills | tar -x -C "$work"
-		commit="$(git -C "$SUPERPOWERS_SRC" rev-parse "$ref^{commit}")"
+		repo="$SUPERPOWERS_SRC"
 	else
 		git clone --quiet --filter=blob:none --no-checkout "$REPO_URL" "$work/repo"
-		git -C "$work/repo" archive --format=tar "$ref" skills | tar -x -C "$work"
-		commit="$(git -C "$work/repo" rev-parse "$ref^{commit}")"
+		repo="$work/repo"
 	fi
+	commit="$(git -C "$repo" rev-parse --verify --quiet "$ref^{commit}")" || {
+		echo "error: not a commit in $repo: $ref" >&2
+		exit 2
+	}
+	git -C "$repo" archive --format=tar "$commit" skills | tar -x -C "$work"
 
 	[[ -f "$work/skills/using-superpowers/SKILL.md" ]] || { echo "error: $ref has no skills/using-superpowers" >&2; exit 1; }
 

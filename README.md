@@ -249,7 +249,7 @@ bash scripts/sync-upstream.sh v7.1.0     # move to another tag or commit
 npm run check-upstream                   # verify skills/ matches the pinned ref; writes nothing
 ```
 
-The script swaps `skills/` for upstream's tree at that ref, copies `references/*.md` into `skills/using-superpowers/references/`, and records the ref and commit in `UPSTREAM.json`. Nothing Pi-specific lives inside `skills/`, so a sync never needs a merge. After one, read upstream's release notes for anything new the skills expect from the harness, and map it in `references/pi-tools.md`. After editing anything in `references/`, run `npm run sync-upstream` so the copy in `skills/` follows; `npm run check-upstream` (also run in CI) exits 1 and names the differing paths when `skills/` and the pinned ref plus overlay disagree, including executable bits.
+The script swaps `skills/` for upstream's tree at that ref, copies `references/*.md` into `skills/using-superpowers/references/`, and records the ref and commit in `UPSTREAM.json`. Nothing Pi-specific lives inside `skills/`, so a sync never needs a merge. After one, read upstream's release notes for anything new the skills expect from the harness, and map it in `references/pi-tools.md`. After editing anything in `references/`, run `npm run sync-upstream` so the copy in `skills/` follows; `npm run check-upstream` (also run in CI) exits 1 and names the differing paths when `skills/` and the pinned ref plus overlay disagree, including executable bits. The script takes `--check` and at most one ref; any other option, or a ref that is not a commit, exits 2 before git or `skills/` is touched.
 
 ## Evals
 
@@ -258,7 +258,7 @@ npm run eval                                              # every case, your def
 node scripts/eval-skills.mjs --case react-todo --runs 3 --model ollama/qwen3:32b
 ```
 
-`scripts/eval-skills.mjs` runs real Pi sessions in throwaway projects, with this package loaded the way you installed it. Each case is graded twice:
+`scripts/eval-skills.mjs` runs real Pi sessions in throwaway projects against this checkout, not an installed copy: it passes `--no-extensions --no-skills`, then `-e` for every `pi.extensions` entry and `--skill` for every `pi.skills` entry in package.json, and prints the package path and version it is testing. `--runs` takes an integer of 1 or more and `--timeout-min` a number above 0 (default 15); anything else exits 2 with a usage line. Each case is graded twice:
 
 - A probe extension records whether every request sent to the model carried the bootstrap. This part doesn't depend on the model.
 - The tool calls must show the right skill's `SKILL.md` being read before the first file change.
@@ -288,7 +288,7 @@ The tests import the real modules in `extensions/lib/` through Node's built-in T
 - the `/superpowers` report and the web tools against a fake Tavily
 - that this README, `references/` and the vendored skills agree with the code
 
-`npm run typecheck` copies `extensions/` to a temporary directory and checks it against the Pi you have installed. It works on a copy because a `node_modules` inside this package would get in the way of how Pi loads it.
+`npm run typecheck` copies `extensions/` to a temporary directory and checks it against the Pi you have installed. It works on a copy because a `node_modules` inside this package would get in the way of how Pi loads it. It prints the Pi version and path it resolved first, and exits 2 when that Pi is older than 1.8.0 (an old global install otherwise fails with errors that look like bugs here); set `PI_PKG` to point it at another install.
 
 CI (`.github/workflows/ci.yml`) runs both on every pull request, every push to `main` and once a week on a schedule. The type check runs against a Pi version matrix: 1.8.0, the supported floor, and the latest Pi from npm, so a breaking change in Pi's API turns it red even when nothing here changed. A separate upstream drift job (`npm run check-upstream`) fails when `skills/` no longer matches what a fresh sync of the pinned Superpowers ref would produce.
 
