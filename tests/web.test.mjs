@@ -86,6 +86,17 @@ describe("Tavily key", () => {
     assert.equal(statSync(join(dir, "superpowers")).mode & 0o777, 0o700);
   });
 
+  it("an empty quoted key in the file is a configuration error, not an empty Bearer token", () => {
+    const file = tavilyKeyFile(dir);
+    mkdirSync(join(dir, "superpowers"), { recursive: true });
+    for (const v of ['""', "''", '"  "']) {
+      writeFileSync(file, `TAVILY_API_KEY=${v}\n`);
+      assert.throws(() => resolveTavilyKey({}, file), WebConfigError, v);
+    }
+    writeFileSync(file, `TAVILY_API_KEY=""\nTAVILY_API_KEY="tvly-second"\n`);
+    assert.equal(resolveTavilyKey({}, file), "tvly-second");
+  });
+
   it("rejects keys that are not Tavily keys", () => {
     assert.throws(() => saveTavilyKey(tavilyKeyFile(dir), "sk-something"), WebConfigError);
   });

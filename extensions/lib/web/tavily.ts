@@ -36,7 +36,8 @@ export function resolveTavilyKey(env: Record<string, string | undefined>, keyFil
 	try {
 		for (const line of readFileSync(keyFile, "utf8").split("\n")) {
 			const m = line.match(/^\s*TAVILY_API_KEY\s*=\s*(.*?)\s*$/);
-			if (m?.[1]) return m[1].replace(/^(['"])(.*)\1$/, "$2");
+			const value = m?.[1]?.replace(/^(['"])(.*)\1$/, "$2").trim();
+			if (value) return value;
 		}
 	} catch {
 		/* fall through */
