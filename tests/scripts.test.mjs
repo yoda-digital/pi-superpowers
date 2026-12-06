@@ -41,3 +41,42 @@ describe("sync-upstream.sh arguments", () => {
     assert.match(r.stderr, /not a commit.*sp-no-such-ref/);
   });
 });
+
+describe("typecheck.sh Pi version floor", () => {
+  const fakePi = (version) => {
+    const dir = mkdtempSync(join(tmpdir(), "sp-fake-pi-"));
+    mkdirSync(join(dir, "dist"));
+    writeFileSync(join(dir, "dist", "index.d.ts"), "export {};\n");
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "@earendil-works/pi-coding-agent", version }));
+    return dir;
+  };
+
+  it("prints the resolved version first and fails clearly below 1.8.0", () => {
+    const dir = fakePi("1.1.0");
+    try {
+      const r = sh("typecheck.sh", [], { PI_PKG: dir });
+      assert.equal(r.status, 2);
+      assert.match(r.stdout.split("\n")[0], /Pi 1\.1\.0 at /);
+      assert.match(r.stderr, /1\.1\.0 is older than 1\.8\.0/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("accepts 1.8.0 and later, compared numerically (1.10 is not older than 1.8)", () => {
+    // A stub tsc, so this checks only the floor and never type-checks or downloads.
+    const bin = mkdtempSync(join(tmpdir(), "sp-fake-tsc-"));
+    writeFileSync(join(bin, "tsc"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    for (const v of ["1.8.0", "1.10.0", "2.0.0"]) {
+      const dir = fakePi(v);
+      try {
+        const r = sh("typecheck.sh", [], { PI_PKG: dir, PATH: `${bin}:${process.env.PATH}` });
+        assert.equal(r.status, 0, `${v}: ${r.stderr}`);
+        assert.match(r.stdout.split("\n")[0], new RegExp(`Pi ${v.replace(/\./g, "\\.")} at `));
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+    rmSync(bin, { recursive: true, force: true });
+  });
+});
