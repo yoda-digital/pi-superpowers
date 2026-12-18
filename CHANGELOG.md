@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2.4.3] - 2026-12-18
 
 **Subagents**
 - The recap of resumable subagents after compaction marks a child stopped by cancellation (`aborted`) as failed, by the same rule as the `subagent` result.
