@@ -22,8 +22,8 @@ import {
 	reconstructTodoState,
 	summarizeTodos,
 	type Todo,
-	type TodoDetails,
 	type TodoState,
+	todoResultView,
 } from "./lib/todo-state.ts";
 
 // ---------------------------------------------------------------------------
@@ -284,21 +284,19 @@ export default function (pi: ExtensionAPI) {
 		// Render: tool-result body in the conversation timeline
 		// -----------------------------------------------------------------
 
-		renderResult(result, { expanded }, theme, _context) {
-			const details = result.details as TodoDetails | undefined;
-			if (!details) {
-				const text = result.content[0];
-				return new Text(text?.type === "text" ? text.text : "", 0, 0);
-			}
+		renderResult(result, { expanded }, theme, context) {
+			// Every path returns a component: Pi wraps it as is, and an undefined
+			// one crashes the TUI at draw time (see todoResultView).
+			const view = todoResultView(result, context.isError);
+			const done = (msg: string, icon = "✓ ", color: "success" | "warning" = "success") =>
+				new Text(theme.fg(color, icon) + theme.fg("muted", msg), 0, 0);
 
-			if (details.error) {
-				return new Text(theme.fg("error", `Error: ${details.error}`), 0, 0);
-			}
+			switch (view.kind) {
+				case "error":
+					return new Text(theme.fg("error", `Error: ${view.message}`), 0, 0);
 
-			const todoList = details.todos;
-
-			switch (details.action) {
 				case "list": {
+					const todoList = view.todos;
 					if (todoList.length === 0) {
 						return new Text(theme.fg("dim", "No todos"), 0, 0);
 					}
@@ -316,46 +314,27 @@ export default function (pi: ExtensionAPI) {
 					return new Text(listText, 0, 0);
 				}
 
-				case "add": {
-					const added = todoList[todoList.length - 1];
+				case "added":
 					return new Text(
 						theme.fg("success", "✓ Added ") +
-							theme.fg("accent", `#${added.id}`) +
+							theme.fg("accent", `#${view.todo.id}`) +
 							" " +
-							priorityIndicator(added.priority, theme) +
+							priorityIndicator(view.todo.priority, theme) +
 							" " +
-							theme.fg("muted", added.text),
+							theme.fg("muted", view.todo.text),
 						0,
 						0,
 					);
-				}
 
-				case "toggle": {
-					const text = result.content[0];
-					const msg = text?.type === "text" ? text.text : "";
-					return new Text(theme.fg("success", "✓ ") + theme.fg("muted", msg), 0, 0);
-				}
+				case "changed":
+					return view.action === "in_progress" ? done(view.text, "◐ ", "warning") : done(view.text);
 
-				case "remove": {
-					const text = result.content[0];
-					const msg = text?.type === "text" ? text.text : "";
-					return new Text(theme.fg("success", "✓ ") + theme.fg("muted", msg), 0, 0);
-				}
+				case "cleared":
+					return done("Cleared all todos");
 
-				case "rename": {
-					const text = result.content[0];
-					const msg = text?.type === "text" ? text.text : "";
-					return new Text(theme.fg("success", "✓ ") + theme.fg("muted", msg), 0, 0);
-				}
-
-				case "in_progress": {
-					const text = result.content[0];
-					const msg = text?.type === "text" ? text.text : "";
-					return new Text(theme.fg("warning", "◐ ") + theme.fg("muted", msg), 0, 0);
-				}
-
-				case "clear":
-					return new Text(theme.fg("success", "✓ ") + theme.fg("muted", "Cleared all todos"), 0, 0);
+				case "text":
+				default:
+					return new Text(view.isError ? theme.fg("error", view.text) : view.text, 0, 0);
 			}
 		},
 	});

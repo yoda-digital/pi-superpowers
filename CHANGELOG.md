@@ -1,5 +1,10 @@
 # Changelog
 
+## [2.4.4] - 2026-12-18
+
+**Todo**
+- A `todo` call that Pi rejects or does not run (invalid or truncated arguments, a response cut at the output token limit, an abort, a hook block, a throw) no longer crashes the TUI. Pi records such a call with empty details; the result renderer returned nothing for it, and Pi then failed at draw time with "Cannot read properties of undefined (reading 'render')". The row now shows Pi's message as an error.
+
 ## [2.4.3] - 2026-12-18
 
 **Subagents**

@@ -14,6 +14,7 @@ import {
   formatTodoList,
   reconstructTodoState,
   summarizeTodos,
+  todoResultView,
 } from "../extensions/lib/todo-state.ts";
 
 const NOW = 1_700_000_000_000;
@@ -237,5 +238,76 @@ describe("constants", () => {
   it("expose the supported actions and priorities", () => {
     assert.deepEqual([...ACTIONS], ["list", "add", "toggle", "remove", "rename", "in_progress", "clear"]);
     assert.deepEqual([...PRIORITIES], ["low", "medium", "high"]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+
+describe("todoResultView", () => {
+  const text = (t) => [{ type: "text", text: t }];
+  /** What Pi's agent loop stores for a call that failed before or during execution. */
+  const piError = (message) => ({ content: text(message), details: {} });
+  const fromAction = (r) => ({ content: text(r.text), details: r.details });
+
+  it("shows Pi's own error result (details: {}) as error text instead of rendering nothing", () => {
+    const view = todoResultView(piError('Validation failed for tool "todo": action must be one of list, add'), true);
+    assert.deepEqual(view, { kind: "text", text: 'Validation failed for tool "todo": action must be one of list, add', isError: true });
+  });
+
+  it("covers every failure Pi records with details: {} (not executed, aborted, blocked, thrown)", () => {
+    for (const message of [
+      'Tool call "todo" was not executed: the response hit the output token limit, so its arguments may be truncated.',
+      "Operation aborted",
+      "Tool execution was blocked",
+      "boom",
+    ]) {
+      assert.deepEqual(todoResultView(piError(message), true), { kind: "text", text: message, isError: true });
+    }
+  });
+
+  it("falls back to the text for details without a todo snapshot or a known action", () => {
+    for (const details of [undefined, null, {}, { action: "list" }, { action: "list", todos: "x", nextId: 1 }, { action: "update", todos: [], nextId: 1 }, 5, "x"]) {
+      assert.deepEqual(todoResultView({ content: text("raw"), details }, false), { kind: "text", text: "raw", isError: false }, JSON.stringify(details));
+    }
+  });
+
+  it("returns a view even with no content at all", () => {
+    assert.deepEqual(todoResultView({ content: [], details: {} }, true), { kind: "text", text: "", isError: true });
+    assert.deepEqual(todoResultView({ details: {} }, false), { kind: "text", text: "", isError: false });
+  });
+
+  it("an error flag from Pi wins over a snapshot-shaped details", () => {
+    const r = run(add("a"));
+    assert.equal(todoResultView({ content: text("hook said no"), details: r.details }, true).kind, "text");
+  });
+
+  it("renders the tool's own failures as its error", () => {
+    const r = apply(EMPTY_TODO_STATE, { action: "toggle", id: 9 });
+    assert.deepEqual(todoResultView(fromAction(r), false), { kind: "error", message: "#9 not found" });
+  });
+
+  it("maps each action's real result to its view", () => {
+    const added = run(add("a"), add("b", "high"));
+    assert.deepEqual(todoResultView(fromAction(added), false), { kind: "added", todo: added.state.todos[1] });
+
+    const listed = apply(added.state, { action: "list" });
+    assert.deepEqual(todoResultView(fromAction(listed), false), { kind: "list", todos: added.state.todos });
+
+    for (const action of ["toggle", "in_progress", "remove"]) {
+      const r = apply(added.state, { action, id: 1 });
+      assert.deepEqual(todoResultView(fromAction(r), false), { kind: "changed", action, text: r.text });
+    }
+    const renamed = apply(added.state, { action: "rename", id: 1, text: "z" });
+    assert.deepEqual(todoResultView(fromAction(renamed), false), { kind: "changed", action: "rename", text: renamed.text });
+
+    const cleared = apply(added.state, { action: "clear" });
+    assert.deepEqual(todoResultView(fromAction(cleared), false), { kind: "cleared" });
+  });
+
+  it("an add snapshot with an empty list falls back to the text", () => {
+    assert.deepEqual(
+      todoResultView({ content: text("Added"), details: { action: "add", todos: [], nextId: 1 } }, false),
+      { kind: "text", text: "Added", isError: false },
+    );
   });
 });

@@ -196,6 +196,56 @@ export function applyTodoAction(rawState: TodoState, params: TodoActionParams, n
 }
 
 /**
+ * What the `todo` result row shows. `text` is the fallback for any result that
+ * is not one of this tool's own snapshots.
+ */
+export type TodoResultView =
+	| { kind: "text"; text: string; isError: boolean }
+	| { kind: "error"; message: string }
+	| { kind: "list"; todos: Todo[] }
+	| { kind: "added"; todo: Todo }
+	| { kind: "changed"; action: "toggle" | "remove" | "rename" | "in_progress"; text: string }
+	| { kind: "cleared" };
+
+/**
+ * Decide how to render a `todo` tool result. Every input gets a view: Pi calls
+ * the renderer for every result, including the ones it creates itself when a
+ * call fails before or during execution (bad or truncated arguments, abort,
+ * hook block, throw). Those carry `details: {}` and the message as text, so a
+ * renderer that trusts `details` to be a snapshot draws nothing, and Pi 1.8 to
+ * 1.10 then crash in MouseRegion.render.
+ */
+export function todoResultView(result: { content?: unknown; details?: unknown }, isError: boolean): TodoResultView {
+	const parts = Array.isArray(result?.content) ? (result.content as Array<{ type?: unknown; text?: unknown }>) : [];
+	const first = parts.find((p) => p?.type === "text" && typeof p.text === "string");
+	const text = (first?.text as string | undefined) ?? "";
+	const fallback: TodoResultView = { kind: "text", text, isError };
+
+	if (isError || !isTodoSnapshot(result?.details)) return fallback;
+	const details = result.details as TodoDetails;
+	if (!(ACTIONS as readonly unknown[]).includes(details.action)) return fallback;
+	if (typeof details.error === "string" && details.error) return { kind: "error", message: details.error };
+
+	switch (details.action) {
+		case "list":
+			return { kind: "list", todos: details.todos };
+		case "add": {
+			const todo = details.todos[details.todos.length - 1];
+			return todo ? { kind: "added", todo } : fallback;
+		}
+		case "toggle":
+		case "remove":
+		case "rename":
+		case "in_progress":
+			return { kind: "changed", action: details.action, text };
+		case "clear":
+			return { kind: "cleared" };
+		default:
+			return fallback;
+	}
+}
+
+/**
  * Rebuild state from session branch entries. Each `todo` tool result carries a
  * full snapshot, so the last one wins.
  */
