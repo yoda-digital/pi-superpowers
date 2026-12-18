@@ -343,7 +343,7 @@ export function collectResumableChildren(entries: Iterable<unknown>, limit = 8):
 				id: r.id,
 				agent: r.agent,
 				task: task.length > 100 ? `${task.slice(0, 100)}…` : task,
-				failed: r.exitCode !== 0 || r.stopReason === "error" || Boolean(r.spawnError) || Boolean(r.timedOut),
+				failed: isFailedRun(r as unknown as RunStatus),
 			});
 		}
 	}

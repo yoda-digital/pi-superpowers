@@ -48,6 +48,21 @@ describe("collectResumableChildren", () => {
     assert.equal(rows[1].failed, true);
   });
 
+  it("marks a child failed by the same rule as the subagent result, aborted included", () => {
+    const rows = collectResumableChildren([
+      subagentResult([
+        child("ok-1", "scout", "fine"),
+        child("ab-1", "scout", "cancelled", { stopReason: "aborted" }),
+        child("to-1", "scout", "slow", { timedOut: true }),
+        child("sp-1", "scout", "no pi", { spawnError: "ENOENT" }),
+        child("ex-1", "scout", "crash", { exitCode: 1 }),
+      ]),
+    ]);
+    assert.deepEqual(Object.fromEntries(rows.map((r) => [r.id, r.failed])), {
+      "ok-1": false, "ab-1": true, "to-1": true, "sp-1": true, "ex-1": true,
+    });
+  });
+
   it("caps the list and the task text", () => {
     const entries = Array.from({ length: 20 }, (_, i) => subagentResult([child(`c-${i}`, "scout", "t".repeat(500))]));
     const rows = collectResumableChildren(entries, 8);
