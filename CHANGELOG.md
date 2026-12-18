@@ -1,6 +1,6 @@
 # Changelog
 
-## [2.4.2] - 2026-12-06
+## [2.4.2] - 2026-12-18
 
 Fixes from a full audit of the existing code.
 
@@ -12,6 +12,7 @@ Fixes from a full audit of the existing code.
 - A model-chosen `cwd` reached through a symlink no longer inherits the parent's project trust; the check uses real paths.
 - In a headless run of an untrusted project, project agents are not loaded, so they can neither run unconfirmed nor replace package agents. The result says which were skipped, and resume says why.
 - In parallel mode, one task's error is that task's failed result. The other tasks' results and ids are kept, and no child is started after the call returns.
+- A parallel call reports `ok: false` in its structured result when any task failed (it used to report `ok: true` whenever the call itself ran).
 - `timeoutMinutes` is clamped to the largest value timers support (it used to kill every child after 1 ms). Invalid numeric settings are reported as warnings that say what was used.
 - Resume refuses a subagent that never started instead of resuming into an empty session, and a child still starting reports "still running".
 - Output over the cap is cut at a UTF-8 boundary with a visible `…[truncated N bytes]` marker, in linear time.
