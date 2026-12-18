@@ -59,6 +59,7 @@ import {
   touchDir,
   runChildProcess,
   writeChildMeta,
+  subagentCallOk,
 } from "../extensions/lib/subagent-run.ts";
 
 const FAKE_PI = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "fake-pi.mjs");
@@ -937,5 +938,25 @@ describe("path helpers", () => {
     writeFileSync(f, "x");
     assert.equal(isDirectory(f), false);
     assert.equal(isDirectory(join(scratch, "missing")), false);
+  });
+});
+
+describe("subagentCallOk", () => {
+  const okRun = { exitCode: 0, stopReason: "stop" };
+  const failedRun = { exitCode: 1, stopReason: "stop" };
+  it("is true only when the call did not error and every child succeeded", () => {
+    assert.equal(subagentCallOk([okRun, okRun], false), true);
+  });
+  it("is false when any parallel child failed, even if the call itself did not error", () => {
+    assert.equal(subagentCallOk([okRun, failedRun], false), false);
+    assert.equal(subagentCallOk([failedRun, failedRun], false), false);
+  });
+  it("is false for an errored call", () => {
+    assert.equal(subagentCallOk([], true), false);
+  });
+  it("counts timeouts, spawn errors and aborted children as failed", () => {
+    assert.equal(subagentCallOk([{ ...okRun, timedOut: true }], false), false);
+    assert.equal(subagentCallOk([{ ...okRun, spawnError: "ENOENT" }], false), false);
+    assert.equal(subagentCallOk([{ ...okRun, stopReason: "aborted" }], false), false);
   });
 });

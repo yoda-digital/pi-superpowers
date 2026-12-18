@@ -77,6 +77,8 @@ import {
 	touchDir,
 	runChildProcess,
 	writeChildMeta,
+	isFailedRun,
+	subagentCallOk,
 } from "../lib/subagent-run.ts";
 import {
 	type AgentConfig,
@@ -232,13 +234,7 @@ function placeholderResult(agent: string, task: string, step?: number): SingleRe
 }
 
 function isFailedResult(result: SingleResult): boolean {
-	return (
-		result.exitCode !== 0 ||
-		Boolean(result.spawnError) ||
-		Boolean(result.timedOut) ||
-		result.stopReason === "error" ||
-		result.stopReason === "aborted"
-	);
+	return isFailedRun(result);
 }
 
 /** Footer the parent model reads: how to continue this child, and what ran. */
@@ -616,7 +612,7 @@ export default function (pi: ExtensionAPI) {
 				content: [{ type: "text" as const, text: warning + text }],
 				details: makeDetails(results),
 				structuredContent: {
-					ok: !isError,
+					ok: subagentCallOk(results, isError),
 					results: results.map((r) => ({
 						agent: r.agent,
 						ok: !isFailedResult(r),

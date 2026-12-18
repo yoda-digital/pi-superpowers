@@ -451,3 +451,25 @@ export function resumeAgentMissingMessage(
 	}
 	return `Cannot resume ${meta.id}: its agent "${meta.agent}" no longer exists. Dispatch a fresh subagent instead (available agents: ${opts.available}).`;
 }
+
+/** The fields that decide whether a child run failed. */
+export interface RunStatus {
+	exitCode: number;
+	stopReason?: string;
+	spawnError?: string;
+	timedOut?: boolean;
+}
+
+/** A child run failed: nonzero exit, spawn error, timeout, or an error/aborted stop. */
+export function isFailedRun(r: RunStatus): boolean {
+	return r.exitCode !== 0 || Boolean(r.spawnError) || Boolean(r.timedOut) || r.stopReason === "error" || r.stopReason === "aborted";
+}
+
+/**
+ * Top-level `ok` of a subagent call: the call did not error and every child it
+ * ran succeeded. A parallel call with a failed task is not ok, even though the
+ * other tasks' results are still returned.
+ */
+export function subagentCallOk(results: readonly RunStatus[], isError: boolean): boolean {
+	return !isError && results.every((r) => !isFailedRun(r));
+}
